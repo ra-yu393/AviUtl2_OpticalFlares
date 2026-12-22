@@ -187,6 +187,26 @@ void test_resolution() {
 	}
 }
 
+// 縦長・正方形・横長で、光源のまわりの見た目が変わらない(基準は短い辺)
+void test_aspect() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	fin.bloom = 0.4f;
+	FlareDef d = single(ElementType::Glow);
+	d.elements[0].size = 0.3f;
+	const int n = 270;
+	const Image base = draw(n, n, d, frame_for(n, n, 0.5f, 0.5f), fin);
+	for (auto [w, h] : { std::pair{ 480, n }, std::pair{ n, 480 } }) {
+		const Image im = draw(w, h, d, frame_for(w, h, 0.5f, 0.5f), fin);
+		float diff = 0;
+		for (int y = 0; y < n; y += 3) for (int x = 0; x < n; x += 3) for (int k = 0; k < 3; k++)
+			diff = std::max(diff, std::fabs(base.at(x, y)[k] - im.at(x + (w - n) / 2, y + (h - n) / 2)[k]));
+		std::printf("  正方形との差 %dx%d: %.4f\n", w, h, diff);
+		CHECK(diff < 0.03f);
+	}
+}
+
 // ブルームは中心がずれず、強さ0なら結果が変わらない。奇数の大きさでも同じ
 void test_bloom() {
 	FinishParams fin;
@@ -446,6 +466,7 @@ int main(int argc, char** argv) {
 	test_passthrough();
 	test_alpha();
 	test_resolution();
+	test_aspect();
 	test_bloom();
 	test_paths();
 	test_spaces();

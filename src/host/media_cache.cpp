@@ -5,6 +5,7 @@
 #include <filter2.h>
 #include <cache2.h>
 #include <config2.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,7 @@
 
 #include "host.h"
 #include "../core/log.h"
+#include "../core/names.h"
 
 namespace flare::host {
 
@@ -98,6 +100,44 @@ bool load_picture(const std::wstring& file, Picture* out) {
 }
 
 void set_config_handle(CONFIG_HANDLE* handle) { g_config = handle; }
+
+std::string data_folder() {
+	std::wstring base = g_config && g_config->app_data_path ? g_config->app_data_path : L"";
+	if (base.empty()) {
+		// 取れないときは、このプラグインのあるフォルダー
+		HMODULE self = nullptr;
+		wchar_t path[1024] = L"";
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&data_folder), &self);
+		GetModuleFileNameW(self, path, 1024);
+		base = path;
+		base.resize(std::min(base.find_last_of(L"\\/"), base.size()));
+	}
+	while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
+	return wide_to_utf8((base + L"\\" FLARE_PLUGIN_NAME).c_str());
+}
+
+namespace {
+// シェルの関数は "/" の区切りを受け付けない
+std::wstring shell_path(const std::string& path) {
+	std::wstring w = utf8_to_wide(path.c_str());
+	std::replace(w.begin(), w.end(), L'/', L'\\');
+	return w;
+}
+} // namespace
+
+bool move_to_trash(const std::string& path) {
+	std::wstring from = shell_path(path);
+	from.push_back(L'\0'); // 一覧の終わりの印
+	SHFILEOPSTRUCTW op = {};
+	op.wFunc = FO_DELETE;
+	op.pFrom = from.c_str();
+	op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+	return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+}
+
+void open_folder(const std::string& path) {
+	ShellExecuteW(nullptr, L"open", shell_path(path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
 
 COLORREF config_color(const char* key, COLORREF fallback) {
 	const int code = g_config && g_config->get_color_code ? g_config->get_color_code(g_config, key) : 0;

@@ -74,12 +74,14 @@ void apply_theme(float dpi) {
 	c[ImGuiCol_TabSelected] = color(t.button);
 	c[ImGuiCol_TabSelectedOverline] = color(t.accent);
 	c[ImGuiCol_TextSelectedBg] = color(t.accent, 0.35f);
+	c[ImGuiCol_TitleBg] = c[ImGuiCol_TitleBgActive] = c[ImGuiCol_TitleBgCollapsed] = color(t.button);
+	c[ImGuiCol_ModalWindowDimBg] = { 0, 0, 0, 0.5f };
 	c[ImGuiCol_NavCursor] = color(t.accent, 0.8f);
 
 	s.ScaleAllSizes(dpi);
 	s.FontScaleDpi = dpi;
 	ImGui::GetStyle() = s;
-	for (float* v : { &t.padding, &t.gap, &t.rounding, &t.splitter, &t.thumb_w, &t.thumb_h, &t.row_h, &t.handle, &t.gradient_h, &t.min_panel_w, &t.min_panel_h }) *v *= dpi;
+	for (float* v : { &t.padding, &t.gap, &t.rounding, &t.splitter, &t.thumb_w, &t.thumb_h, &t.row_h, &t.category_w, &t.handle, &t.gradient_h, &t.min_panel_w, &t.min_panel_h }) *v *= dpi;
 }
 
 void load_font() {

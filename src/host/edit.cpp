@@ -35,8 +35,15 @@ std::string one_line(std::string s) {
 }
 
 void create_object(EDIT_SECTION* edit, int layer, int frame, const std::string& json) {
+	// 光源の初期の位置は、項目の初期値(1920x1080 の画面での位置)を今のシーンの大きさに合わせる
+	char light[128] = "";
+	if (edit->info->width > 0 && edit->info->height > 0) {
+		const FlareSettings base;
+		std::snprintf(light, sizeof(light), "%s=%.2f\n%s=%.2f\n", wide_to_utf8(item::kLightX).c_str(), base.light_x * edit->info->width / 1920,
+			wide_to_utf8(item::kLightY).c_str(), base.light_y * edit->info->height / 1080);
+	}
 	const std::string alias = "[Object]\n[Object.0]\neffect.name=" + wide_to_utf8(FLARE_OBJECT_NAME) + "\n" +
-		wide_to_utf8(item::kData) + "=" + one_line(json) + "\n[Object.1]\neffect.name=標準描画\n";
+		wide_to_utf8(item::kData) + "=" + one_line(json) + "\n" + light + "[Object.1]\neffect.name=標準描画\n";
 	OBJECT_HANDLE obj = edit->create_object_from_alias(alias.c_str(), layer, frame, 0);
 	if (!obj) {
 		FWARN(L"レイヤー%d フレーム%d に作れません(ほかのオブジェクトと重なっている可能性があります)", layer + 1, frame + 1);

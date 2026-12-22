@@ -354,6 +354,14 @@ LoadReport load_flare(std::string_view text, FlareDef* out) {
 			rd.number(val, key, 1, 1000000, &v);
 			if (v > kSchemaVersion && r.notes.size() < 8) r.notes.push_back("新しい版で作られたデータです。分かる項目だけ読みます");
 		} else if (key == "name") rd.text(val, key, &def.name);
+		else if (key == "tags") {
+			if (!val.is_array()) { rd.fix(key); continue; }
+			for (const Value& t : val.items()) {
+				std::string text;
+				rd.text(t, key, &text);
+				if (!text.empty() && def.tags.size() < kMaxTags) def.tags.push_back(std::move(text));
+			}
+		}
 		else if (key == "global") {
 			if (!val.is_object()) { rd.fix(key); continue; }
 			for (const auto& [gk, gv] : val.members()) {
@@ -381,6 +389,11 @@ std::string save_flare(const FlareDef& def) {
 	Value root = Value::object();
 	root.set("schema", kSchemaVersion);
 	root.set("name", def.name);
+	if (!def.tags.empty()) {
+		Value tags = Value::array();
+		for (const std::string& t : def.tags) tags.push(t);
+		root.set("tags", std::move(tags));
+	}
 	Value global = Value::object();
 	for (const auto& d : global_fields()) global.set(d.key, static_cast<double>(def.global.*(d.field)));
 	root.set("global", std::move(global));

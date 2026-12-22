@@ -132,6 +132,8 @@ void on_registered() {
 	g.imgui = ImGui::CreateContext();
 	ImGuiIO& io = ImGui::GetIO();
 	io.IniFilename = nullptr; // ファイルを勝手に作らない
+	io.MouseDoubleClickTime = GetDoubleClickTime() / 1000.0f;  // Windows の設定に合わせる
+	io.MouseSingleClickDelay = io.MouseDoubleClickTime + 0.1f;    // ダブルクリックの時間より長くする決まり
 	io.LogFilename = nullptr;
 	io.ConfigDragClickToInputText = true;
 	apply_theme(dpi);

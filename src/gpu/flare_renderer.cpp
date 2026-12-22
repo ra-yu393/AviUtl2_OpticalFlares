@@ -429,7 +429,10 @@ bool FlareRenderer::run_bloom(ID3D11DeviceContext* ctx, const FinishParams& fini
 	}
 	// 段の重み。広がりの値を中心にしたなだらかな山で、合計は 1(強さが広がりで変わらない)
 	float weight[kMaxLevels] = {}, sum = 0;
-	const float peak = std::clamp(finish.bloom_radius, 0.0f, 1.0f) * static_cast<float>(levels_ - 1);
+	// 段の数は解像度で変わるので、短い辺が 1080 のときの広がりに揃える(どの解像度でも同じ見た目になる)
+	constexpr float kBaseSize = 1080, kBaseSteps = 7;
+	const float shift = std::log2(static_cast<float>(std::max(std::min(light_.w, light_.h), 1)) / kBaseSize);
+	const float peak = std::clamp(std::clamp(finish.bloom_radius, 0.0f, 1.0f) * kBaseSteps + shift, 0.0f, static_cast<float>(levels_ - 1));
 	for (int i = 0; i < levels_; i++) {
 		const float d = (static_cast<float>(i) - peak) / 1.5f;
 		sum += weight[i] = std::exp(-0.5f * d * d);

@@ -32,6 +32,12 @@ MediaSource* media_source();
 // 本体の設定(style.conf)。無い色は fallback を返す
 void set_config_handle(CONFIG_HANDLE* handle);
 COLORREF config_color(const char* key, COLORREF fallback);
+// プリセットなどを置くフォルダー(UTF-8)。本体のデータのフォルダーの中
+std::string data_folder();
+// ファイルをごみ箱へ移す
+bool move_to_trash(const std::string& path);
+// エクスプローラーで開く
+void open_folder(const std::string& path);
 
 // CPU に置いた画像(sRGB の値、不透明)
 struct Picture {

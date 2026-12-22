@@ -52,6 +52,16 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col, bool 
 		dl->PathStroke(col, line);
 		dl->AddTriangleFilled(at(-1.15f, -0.75f), at(-0.1f, -1.15f), at(-0.25f, -0.15f), col);
 		break;
+	case Icon::Star: {
+		ImVec2 p[10];
+		for (int i = 0; i < 10; i++) {
+			const float a = static_cast<float>(i) * 0.6283185f - 1.5707963f, d = i % 2 ? 0.45f : 1.1f;
+			p[i] = at(std::cos(a) * d, std::sin(a) * d);
+		}
+		if (on) dl->AddConcavePolyFilled(p, 10, col);
+		else dl->AddPolyline(p, 10, col, line, ImDrawFlags_Closed);
+		break;
+	}
 	case Icon::Arrow:
 		if (on) dl->AddTriangleFilled(at(-0.8f, -0.4f), at(0.8f, -0.4f), at(0, 0.7f), col);
 		else dl->AddTriangleFilled(at(-0.4f, -0.8f), at(-0.4f, 0.8f), at(0.7f, 0), col);
@@ -64,9 +74,9 @@ bool icon_button(const char* id, Icon icon, bool on, const char* tip, float size
 	const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
 	ImDrawList* dl = ImGui::GetWindowDrawList();
 	if (ImGui::IsItemHovered()) dl->AddRectFilled(a, b, ImGui::GetColorU32(ImGuiCol_HeaderHovered), g_theme.rounding);
-	// 目は「見えている」がふつう、ソロとロックは「入っている」ときに目立たせる
-	const bool strong = icon == Icon::Solo || icon == Icon::Lock ? on : false;
-	const ImU32 col = strong ? color32(g_theme.accent) : (icon == Icon::Solo || icon == Icon::Lock) || (icon == Icon::Eye && !on) ? color32(g_theme.text_dim, 0.6f) : color32(g_theme.text);
+	// 目は「見えている」がふつう、ソロ・ロック・お気に入りは「入っている」ときに目立たせる
+	const bool toggle = icon == Icon::Solo || icon == Icon::Lock || icon == Icon::Star, strong = toggle && on;
+	const ImU32 col = strong ? color32(g_theme.accent) : toggle || (icon == Icon::Eye && !on) ? color32(g_theme.text_dim, 0.6f) : color32(g_theme.text);
 	draw_icon(dl, icon, { (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f }, size, ImGui::IsItemHovered() && !strong ? color32(g_theme.text) : col, on);
 	if (tip) tooltip(tip);
 	return pressed;

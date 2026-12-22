@@ -6,6 +6,7 @@ add_library(LuminousFlare SHARED
 	src/plugin_main.cpp
 	src/core/log.cpp
 	src/editor/document.cpp
+	src/editor/library.cpp
 	src/flare/color.cpp
 	src/flare/json.cpp
 	src/flare/layout.cpp
@@ -18,6 +19,8 @@ add_library(LuminousFlare SHARED
 	src/host/edit.cpp
 	src/host/filters.cpp
 	src/host/media_cache.cpp
+	src/window/browser.cpp
+	src/window/dialogs.cpp
 	src/window/editor.cpp
 	src/window/graphics.cpp
 	src/window/main_window.cpp
@@ -69,7 +72,7 @@ option(FLARE_BUILD_TESTS "試験プログラムを作る" OFF)
 if(FLARE_BUILD_TESTS)
 	enable_testing()
 	set(FLARE_CORE src/flare/color.cpp src/flare/json.cpp src/flare/layout.cpp src/flare/model.cpp src/flare/presets.cpp)
-	add_executable(core_tests tests/core_tests.cpp ${FLARE_CORE} src/editor/document.cpp)
+	add_executable(core_tests tests/core_tests.cpp ${FLARE_CORE} src/editor/document.cpp src/editor/library.cpp)
 	add_executable(render_tests tests/render_tests.cpp ${FLARE_CORE} src/core/log.cpp src/gpu/flare_renderer.cpp src/gpu/media.cpp src/gpu/state_guard.cpp)
 	foreach(t core_tests render_tests)
 		target_compile_features(${t} PRIVATE cxx_std_17)

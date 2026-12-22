@@ -61,13 +61,18 @@ public:
 	void release();
 	// 1回の描画で作る数を抑えるため、まだ無ければ nullptr を返すことがある
 	ID3D11ShaderResourceView* get(const std::string& key, const FlareDef& flare, bool center);
+	// マウスを載せている見本を動かす。seconds は載せてからの秒
+	ID3D11ShaderResourceView* live(const FlareDef& flare, bool center, double seconds);
 	void begin_frame() { budget_ = 4; pending_ = false; }
 	bool pending() const { return pending_; } // まだ作っていないものがある
 	void forget(const std::string& prefix);
 
 private:
+	bool draw(ID3D11Texture2D* tex, const FlareDef& flare, bool center, double seconds);
 	Graphics gfx_;
 	FlareRenderer renderer_;
+	ComPtr<ID3D11Texture2D> live_tex_;
+	ComPtr<ID3D11ShaderResourceView> live_srv_;
 	std::map<std::string, ComPtr<ID3D11ShaderResourceView>> items_;
 	int budget_ = 0;
 	bool pending_ = false;

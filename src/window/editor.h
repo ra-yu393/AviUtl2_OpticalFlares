@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "browser.h"
 #include "graphics.h"
 #include "widgets.h"
 #include "../editor/document.h"
@@ -25,7 +26,7 @@ public:
 	// 描画が終わったあとに呼ぶ。ダイアログを開く・タイムラインへ書くなど、描画の途中でできないこと
 	void run_deferred();
 	// しばらく描き続ける必要があるか(再生中・見本の画像を作っている途中)
-	bool animating() const { return playing_ || thumbs_.pending(); }
+	bool animating() const { return playing_ || thumbs_.pending() || browser_.animating(); }
 
 	// 選択中のオブジェクトの値を読み直す。frame_changed は再生位置・選択・シーンが変わったとき
 	// 操作の途中なら何もせず false(あとでもう一度呼ぶ)
@@ -55,9 +56,11 @@ private:
 	// 値を変えた。マウスを離すなど操作が終わったところで履歴に積む
 	void changed(const std::string& label) { dirty_ = label; }
 
-	//--- 見本の一覧 ---
-	// クリックされたら true。drag はタイムラインに持っていけるデータ
-	bool thumb_cell(const std::string& key, const FlareDef& flare, bool center, const std::string& label, const std::string& drag, const char* tip);
+	//--- 一覧 ---
+	void browser_action(const BrowserAction& a);
+	void stop_trial();
+	// プレビューに出すもの: 試し見・覚えたフレア・編集中のフレアの順
+	const FlareDef& shown_flare() const;
 
 	//--- 操作 ---
 	void defer(std::function<void()> f) { deferred_.push_back(std::move(f)); }
@@ -81,6 +84,7 @@ private:
 	Canvas canvas_;
 	Thumbnails thumbs_;
 	Popout popout_;
+	Browser browser_;
 
 	editor::Document doc_;
 	uint64_t seen_revision_ = 0;
@@ -105,11 +109,15 @@ private:
 	bool playing_ = false;
 	double play_time_ = 0;
 	int drag_point_ = 0;   // 1=光源 2=中心
+	FlareDef trial_;       // 試し見しているプリセット
+	bool trying_ = false;
+	uint64_t trial_revision_ = 0;
+	int trial_current_ = 0;
 	FlareDef compare_;
 	bool has_compare_ = false, show_compare_ = false;
 
 	//--- 画面の状態 ---
-	float split_main_ = 0.58f, split_left_ = 0.62f, split_right_ = 0.40f;
+	float split_main_ = 0.58f, split_left_ = 0.55f, split_right_ = 0.40f;
 	PropertyClipboard clip_;
 	int gradient_stop_ = 0;
 	int rename_index_ = -2;
@@ -117,7 +125,7 @@ private:
 	char rename_text_[256] = {};
 	std::set<std::string> closed_groups_;
 	bool dragging_rows_ = false;
-	std::string dragging_out_;
+	std::string dragging_out_, dragging_id_; // タイムラインへ運んでいるデータと、元のプリセット
 	float variation_amount_ = 0.4f;
 	uint32_t variation_seed_ = 1;
 	std::deque<std::string> log_;

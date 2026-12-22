@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <string>
@@ -195,7 +196,7 @@ void pump(int ms) {
 	const DWORD end = GetTickCount() + static_cast<DWORD>(ms);
 	MSG m;
 	while (GetTickCount() < end) {
-		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+		while (GetTickCount() < end && PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
 		Sleep(5);
 	}
 }
@@ -215,6 +216,13 @@ void click(int x, int y) {
 	mouse(x, y, MOUSEEVENTF_LEFTDOWN);
 	mouse(x, y, MOUSEEVENTF_LEFTUP);
 	pump(100);
+}
+void double_click(int x, int y) {
+	mouse(x, y);
+	INPUT in[4] = {};
+	for (int i = 0; i < 4; i++) { in[i].type = INPUT_MOUSE; in[i].mi.dwFlags = i % 2 ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_LEFTDOWN; }
+	SendInput(4, in, sizeof(INPUT));
+	pump(400);
 }
 void drag(int x0, int y0, int x1, int y1) {
 	mouse(x0, y0, MOUSEEVENTF_LEFTDOWN);
@@ -272,6 +280,13 @@ int main(int argc, char** argv) {
 	proc<void (*)(CACHE_HANDLE*)>(dll, "InitializeCache")(&cache); // 本体は InitializePlugin より先に呼ぶ
 	static CONFIG_HANDLE config = {};
 	config.get_color_code = [](CONFIG_HANDLE*, LPCSTR name) { return strcmp(name, "Background") ? 0 : 0x1c1d20; };
+	// プリセットの置き場所。前の試験の残りは消しておく
+	wchar_t temp_dir[MAX_PATH];
+	GetTempPathW(MAX_PATH, temp_dir);
+	const std::filesystem::path data_dir = std::filesystem::path(temp_dir) / L"flare_host_tests";
+	std::filesystem::remove_all(data_dir);
+	static std::wstring data_text = data_dir.wstring() + L"\\";
+	config.app_data_path = data_text.c_str();
 	proc<void (*)(CONFIG_HANDLE*)>(dll, "InitializeConfig")(&config);
 	proc<void (*)(LOG_HANDLE*)>(dll, "InitializeLogger")(&logger);
 	CHECK(proc<bool (*)(DWORD)>(dll, "InitializePlugin")(2004900));
@@ -384,13 +399,16 @@ int main(int argc, char** argv) {
 	pump(1500);
 	CHECK(errors == 0);
 
-	// 見本をタイムラインへ(窓の外まで)ドラッグすると、その場所に作る
-	const int cell_x = 60, sample_y = height - 200;
-	click(120, height - 268); // 「見本」のタブ
-	drag(cell_x, sample_y, width + 100, height + 50);
+	// プリセットをタイムラインへ(窓の外まで)ドラッグすると、その場所に作る
+	const int cell_x = 60, sample_y = height - 245, tab_y = height - 308;
+	click(120, tab_y); // 「プリセット」のタブ
+	const int preset_x = 220;
+	drag(preset_x, sample_y, width + 100, height + 50);
 	CHECK(focused && !values[L"フレア::データ"].empty());
 	const size_t count = written().elements.size();
 	CHECK(count > 1);
+	// 光源の位置はシーンの大きさに合わせる(1920x1080 で -300, -200)
+	CHECK(std::fabs(std::atof(values[L"基本::光源X"].c_str()) + 300) < 0.1 && std::fabs(std::atof(values[L"基本::光源Y"].c_str()) + 200) < 0.1);
 	pump(200);
 
 	if (argc > 2) pump(std::atoi(argv[2]) * 1000);
@@ -411,6 +429,31 @@ int main(int argc, char** argv) {
 	CHECK(!written().elements[0].group.empty() && written().elements[0].group == written().elements[count - 1].group);
 	key('Z', true);
 
+	// プリセット: 押すだけなら試し見(書かない)、ダブルクリックで適用
+	const std::string kept = values[L"フレア::データ"];
+	writes = 0;
+	click(preset_x + 134, sample_y);
+	pump(600);
+	CHECK(writes == 0);
+	key(VK_ESCAPE);
+	double_click(preset_x + 134, sample_y);
+	CHECK(writes == 1 && values[L"フレア::データ"] != kept);
+	const std::string applied = written().name;
+	CHECK(applied == flare::builtin_presets()[1].name);
+
+	// 保存: 名前はそのままで Enter。フォルダーにファイルができる
+	key('S', true);
+	pump(300);
+	key(VK_RETURN);
+	pump(300);
+	const std::filesystem::path saved = data_dir / L"LuminousFlare" / L"Presets" / (wide(applied.c_str()) + L".lfpreset");
+	CHECK(std::filesystem::exists(saved) && std::filesystem::exists(data_dir / L"LuminousFlare" / L"library.json"));
+	if (argc > 4) pump(std::atoi(argv[4]) * 1000);
+	pump(600);
+	writes = 0;
+	key('Z', true);
+	CHECK(writes == 1 && written().elements.size() == count);
+
 	// 項目のドラッグは、途中で何度変わっても1回だけ書く
 	click(800, 146);
 	const flare::FlareDef before_drag = written();
@@ -428,7 +471,7 @@ int main(int argc, char** argv) {
 	CHECK(written().elements[0].name == before_drag.elements[0].name);
 
 	// 要素の一覧を押すと足される
-	click(54, height - 257); // 「レンズ要素」のタブ
+	click(54, tab_y); // 「レンズ要素」のタブ
 	pump(300);
 	click(cell_x, sample_y);
 	CHECK(written().elements.size() == count + 1);
@@ -488,7 +531,9 @@ int main(int argc, char** argv) {
 	CHECK(errors == 0);
 
 	// メニューとファイルのドロップ
+	info.width = 1080; info.height = 1920; // 縦長のシーン
 	menu_handler(&edit);
+	CHECK(std::fabs(std::atof(values[L"基本::光源X"].c_str()) + 300.0 * 1080 / 1920) < 0.1 && std::fabs(std::atof(values[L"基本::光源Y"].c_str()) + 200.0 * 1920 / 1080) < 0.1);
 	CHECK(last_alias.find(utf8(L"あたたかい太陽")) != std::string::npos);
 	wchar_t tmp[MAX_PATH];
 	GetTempPathW(MAX_PATH, tmp);
@@ -503,6 +548,7 @@ int main(int argc, char** argv) {
 	DeleteFileW(file.c_str());
 
 	proc<void (*)()>(dll, "UninitializePlugin")();
+	std::filesystem::remove_all(data_dir);
 	FreeLibrary(dll);
 	return finish("host_tests");
 }
