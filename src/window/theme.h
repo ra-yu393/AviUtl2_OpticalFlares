@@ -27,6 +27,7 @@ struct Theme {
 	float thumb_w = 128, thumb_h = 72;   // 要素と見本の一覧
 	float row_h = 30;                    // 重ね順の1行
 	float label_ratio = 0.40f;           // 項目名の幅の割合
+	float category_w = 132;              // プリセットの分類の列
 	float handle = 7;                    // プレビューのつまみの半径
 	float gradient_h = 22;
 	float min_panel_w = 220, min_panel_h = 90;

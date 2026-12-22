@@ -1,10 +1,10 @@
 #include "editor.h"
+#include "dialogs.h"
 #include "theme.h"
 #include "../core/log.h"
 #include "../core/names.h"
 #include "../flare/presets.h"
 
-#include <commdlg.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -14,28 +14,6 @@
 namespace flare::ui {
 
 namespace {
-
-ImTextureRef texture(ID3D11ShaderResourceView* srv) { return ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(srv))); }
-
-// 見本に出す、要素1つだけのフレア
-FlareDef sample_of(ElementType type) {
-	FlareDef d;
-	Element e = make_element(type);
-	switch (type) { // 小さな絵でも形が分かる大きさにする
-	case ElementType::Iris: case ElementType::Polygon: e.size = 0.7f; break;
-	case ElementType::Caustic: e.size = 0.8f; break;
-	case ElementType::MultiIris: e.size = 0.45f; e.brightness = 0.35f; break;
-	case ElementType::Orbs: e.params[orbs::OrbSize] = 0.14f; e.brightness = 1.5f; break;
-	case ElementType::Ring: case ElementType::Hoop: e.size = 0.75f; break;
-	case ElementType::Streak: e.size = 1.7f; e.params[streak::Thickness] = 0.02f; e.brightness = 1.5f; break;
-	case ElementType::Sparkle: e.params[sparkle::Thickness] = 0.012f; e.params[sparkle::Length] = 0.12f; e.brightness = 3; break;
-	case ElementType::Shimmer: case ElementType::SpikeBall: case ElementType::Glow: case ElementType::Glint: e.brightness = 1.6f; break;
-	case ElementType::LensTexture: e.brightness = 1.5f; break;
-	default: break;
-	}
-	d.elements.push_back(std::move(e));
-	return d;
-}
 
 bool can_use_image(ElementType t) {
 	return t == ElementType::Image || t == ElementType::Iris || t == ElementType::Polygon || t == ElementType::MultiIris || t == ElementType::Orbs;
@@ -51,24 +29,6 @@ std::string file_name(const std::string& path) {
 
 const wchar_t* kMediaFilter = L"画像・動画\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.mp4;*.mov;*.avi;*.mkv;*.webm;*.wmv;*.m2ts;*.mts\0すべてのファイル\0*.*\0";
 const wchar_t* kImageFilter = L"画像\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff\0すべてのファイル\0*.*\0";
-
-// ファイルを選ぶ。やめたら空
-std::wstring ask_file(HWND owner, const wchar_t* filter, const wchar_t* save_as, const wchar_t* ext) {
-	wchar_t path[1024] = L"";
-	if (save_as) {
-		wcsncpy_s(path, save_as, _TRUNCATE);
-		for (wchar_t* c = path; *c; c++) if (wcschr(L"\\/:*?\"<>|", *c)) *c = L'_'; // ファイル名に使えない文字
-	}
-	OPENFILENAMEW ofn = {};
-	ofn.lStructSize = sizeof(ofn);
-	ofn.hwndOwner = GetAncestor(owner, GA_ROOT);
-	ofn.lpstrFilter = filter;
-	ofn.lpstrFile = path;
-	ofn.nMaxFile = static_cast<DWORD>(std::size(path));
-	ofn.lpstrDefExt = ext;
-	ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | (save_as ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-	return (save_as ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn)) ? path : L"";
-}
 
 // 次に開くメニューを、直前のボタンのすぐ下に出す
 void place_popup() {
@@ -98,7 +58,9 @@ bool Editor::init(const Graphics& gfx, HWND hwnd, HINSTANCE inst, UINT backgroun
 		g_popout_target->set_point(false, x, y, done);
 		InvalidateRect(g_popout_target->hwnd_, nullptr, FALSE); // この窓も描き直す
 	};
-	return canvas_.init(gfx) && thumbs_.init(gfx);
+	if (!canvas_.init(gfx) || !thumbs_.init(gfx)) return false;
+	browser_.init(&thumbs_, hwnd, [this](std::function<void()> f) { defer(std::move(f)); });
+	return true;
 }
 
 void Editor::release() {
@@ -205,7 +167,7 @@ void Editor::load_json(const std::string& json, const std::string& label) {
 }
 
 void Editor::open_file(bool append) {
-	const std::wstring path = ask_file(hwnd_, FLARE_PRESET_FILTER, nullptr, nullptr);
+	const std::wstring path = ask_open(hwnd_, FLARE_PRESET_FILTER);
 	if (path.empty()) return;
 	std::string json;
 	if (!host::read_text_file(path.c_str(), &json)) {
@@ -220,14 +182,14 @@ void Editor::open_file(bool append) {
 }
 
 void Editor::save_file(const FlareDef& def) {
-	const std::wstring path = ask_file(hwnd_, FLARE_PRESET_FILTER, utf8_to_wide(def.name.empty() ? "フレア" : def.name.c_str()).c_str(), FLARE_PRESET_EXT + 1);
+	const std::wstring path = ask_save(hwnd_, FLARE_PRESET_FILTER, def.name.empty() ? "フレア" : def.name, FLARE_PRESET_EXT + 1);
 	if (path.empty()) return;
 	if (host::write_text_file(path.c_str(), save_flare(def))) FINFO(L"保存しました: %ls", path.c_str());
 	else FERR(L"保存できません: %ls", path.c_str());
 }
 
 void Editor::choose_media(bool new_element) {
-	const std::wstring path = ask_file(hwnd_, kMediaFilter, nullptr, nullptr);
+	const std::wstring path = ask_open(hwnd_, kMediaFilter);
 	if (path.empty()) return;
 	const std::string file = wide_to_utf8(path.c_str());
 	if (new_element) {
@@ -242,7 +204,7 @@ void Editor::choose_media(bool new_element) {
 }
 
 void Editor::choose_background() {
-	const std::wstring path = ask_file(hwnd_, kImageFilter, nullptr, nullptr);
+	const std::wstring path = ask_open(hwnd_, kImageFilter);
 	if (path.empty()) return;
 	host::Picture p;
 	if (!host::load_picture(path, &p)) {
@@ -277,7 +239,11 @@ void Editor::run_deferred() {
 		seen_revision_ = doc_.revision();
 		write_back(false);
 	}
-	if (popout_.is_open()) popout_.render(make_view(show_compare_ ? compare_ : doc_.flare()));
+	if (popout_.is_open()) popout_.render(make_view(shown_flare()));
+}
+
+const FlareDef& Editor::shown_flare() const {
+	return trying_ ? trial_ : show_compare_ && has_compare_ ? compare_ : doc_.flare();
 }
 
 View Editor::make_view(const FlareDef& flare) {
@@ -319,6 +285,9 @@ bool Editor::splitter(const char* id, bool vertical, float* ratio, float total) 
 
 void Editor::draw(float width, float height) {
 	thumbs_.begin_frame();
+	browser_.begin_frame();
+	// 編集したら(元に戻す・要素を選ぶなども)、試し見は終わり
+	if (trying_ && (doc_.revision() != trial_revision_ || doc_.current() != trial_current_ || !dirty_.empty())) stop_trial();
 	if (playing_) play_time_ += ImGui::GetIO().DeltaTime;
 	ImGui::SetNextWindowPos({ 0, 0 });
 	ImGui::SetNextWindowSize({ width, height });
@@ -376,6 +345,7 @@ void Editor::draw(float width, float height) {
 	ImGui::EndGroup();
 	ImGui::PopStyleVar();
 	shortcuts();
+	browser_.dialogs();
 	ImGui::End();
 
 	// 値の変更は、マウスを離したところで1回分の履歴にする
@@ -393,8 +363,12 @@ void Editor::draw(float width, float height) {
 		if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
 			ImGui::SetTooltip("%s", outside ? "ここで離すと作ります" : "タイムラインまでドラッグしてください");
 		} else {
-			if (outside) defer([pt, json = dragging_out_] { host::create_at_screen_pos(pt, json); });
+			if (outside) defer([this, pt, json = dragging_out_, id = dragging_id_] {
+				host::create_at_screen_pos(pt, json);
+				browser_.used(id);
+			});
 			dragging_out_.clear();
+			dragging_id_.clear();
 		}
 	}
 }
@@ -404,12 +378,14 @@ void Editor::shortcuts() {
 	const auto key = [](ImGuiKeyChord k) { return ImGui::IsKeyChordPressed(k); };
 	if (key(ImGuiMod_Ctrl | ImGuiKey_Z)) doc_.undo();
 	if (key(ImGuiMod_Ctrl | ImGuiKey_Y) || key(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) doc_.redo();
+	if (key(ImGuiMod_Ctrl | ImGuiKey_S)) browser_.ask_save(doc_.flare());
 	if (key(ImGuiMod_Ctrl | ImGuiKey_D)) doc_.duplicate_selected();
 	if (key(ImGuiMod_Ctrl | ImGuiKey_C)) copy_selected();
 	if (key(ImGuiMod_Ctrl | ImGuiKey_X)) { copy_selected(); doc_.remove_selected(); }
 	if (key(ImGuiMod_Ctrl | ImGuiKey_V)) paste();
 	if (key(ImGuiMod_Ctrl | ImGuiKey_A)) doc_.select_all();
 	if (key(ImGuiMod_Ctrl | ImGuiKey_G)) doc_.group_selected();
+	if (key(ImGuiKey_Escape)) stop_trial();
 	if (key(ImGuiKey_Delete)) doc_.remove_selected();
 	if (key(ImGuiKey_F2) && doc_.current() >= 0) begin_rename(doc_.current(), false);
 }
@@ -424,10 +400,13 @@ void Editor::toolbar() {
 	if (ImGui::BeginPopup("##file")) {
 		if (ImGui::MenuItem("開く…")) defer([this] { open_file(false); });
 		if (ImGui::MenuItem("今のフレアに足して開く…")) defer([this] { open_file(true); });
-		if (ImGui::MenuItem("名前を付けて保存…")) defer([this] { save_file(doc_.flare()); });
-		if (ImGui::MenuItem("選んだ要素だけを保存…", nullptr, false, !doc_.selection().empty())) {
-			defer([this] { save_file(doc_.selected_flare(doc_.current_element() ? doc_.current_element()->name : "要素")); });
-		}
+		const bool any = !doc_.selection().empty();
+		const auto selected = [this] { return doc_.selected_flare(doc_.current_element() ? doc_.current_element()->name : "要素"); };
+		ImGui::Separator();
+		if (ImGui::MenuItem("プリセットに保存…", "Ctrl+S")) browser_.ask_save(doc_.flare());
+		if (ImGui::MenuItem("選んだ要素だけをプリセットに保存…", nullptr, false, any)) browser_.ask_save(selected());
+		if (ImGui::MenuItem("ファイルに書き出す…")) defer([this] { save_file(doc_.flare()); });
+		if (ImGui::MenuItem("選んだ要素だけを書き出す…", nullptr, false, any)) defer([this, def = selected()] { save_file(def); });
 		ImGui::Separator();
 		if (ImGui::MenuItem("データ(JSON)をコピー")) ImGui::SetClipboardText(doc_.json().c_str());
 		if (ImGui::MenuItem("データ(JSON)を貼り付けて置き換え")) if (const char* text = ImGui::GetClipboardText()) load_json(text, "データの貼り付け");
@@ -520,7 +499,7 @@ void Editor::variation_popup() {
 			ImGui::CloseCurrentPopup();
 		}
 		const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-		if (srv) ImGui::GetWindowDrawList()->AddImageRounded(texture(srv), a, b, { 0, 0 }, { 1, 1 }, IM_COL32_WHITE, g_theme.rounding);
+		if (srv) ImGui::GetWindowDrawList()->AddImageRounded(texture_ref(srv), a, b, { 0, 0 }, { 1, 1 }, IM_COL32_WHITE, g_theme.rounding);
 		if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRect(a, b, color32(g_theme.accent), g_theme.rounding, 2);
 		ImGui::PopID();
 	}
@@ -580,14 +559,13 @@ void Editor::preview_panel() {
 
 	const ImVec2 area = ImGui::GetContentRegionAvail(), origin = ImGui::GetCursorScreenPos();
 	if (area.x < 8 || area.y < 8) return;
-	const bool comparing = show_compare_ && has_compare_;
-	const View view = make_view(comparing ? compare_ : doc_.flare());
+	const View view = make_view(shown_flare());
 	int w, h;
 	fit_size(view.scene_w, view.scene_h, area.x, area.y, &w, &h);
 	const ImVec2 a(std::floor(origin.x + (area.x - static_cast<float>(w)) * 0.5f), std::floor(origin.y + (area.y - static_cast<float>(h)) * 0.5f));
 	const ImVec2 b(a.x + static_cast<float>(w), a.y + static_cast<float>(h));
 	ImDrawList* dl = ImGui::GetWindowDrawList();
-	if (canvas_.render(view, w, h)) dl->AddImage(texture(canvas_.srv()), a, b);
+	if (canvas_.render(view, w, h)) dl->AddImage(texture_ref(canvas_.srv()), a, b);
 	else dl->AddRectFilled(a, b, IM_COL32_BLACK);
 
 	ImGui::SetCursorScreenPos(a);
@@ -621,80 +599,70 @@ void Editor::preview_panel() {
 		}
 		dl->PopClipRect();
 	}
-	if (comparing) {
-		dl->AddText({ a.x + g_theme.gap, a.y + g_theme.gap }, color32(g_theme.accent), "覚えたフレアを表示中(「比べる」から戻す)");
+	const std::string note = trying_ ? "試し見: " + trial_.name + "(ダブルクリックで適用、Esc でやめる)" : show_compare_ && has_compare_ ? "覚えたフレアを表示中(「比べる」から戻す)" : "";
+	if (!note.empty()) {
+		const ImVec2 at(a.x + g_theme.gap, a.y + g_theme.gap);
+		dl->AddRectFilled({ at.x - 3, at.y - 2 }, { at.x + ImGui::CalcTextSize(note.c_str()).x + 3, at.y + ImGui::GetTextLineHeight() + 2 }, IM_COL32(0, 0, 0, 170), g_theme.rounding);
+		dl->AddText(at, color32(g_theme.accent), note.c_str());
 	}
 }
 
 //---------------------------------------------------------------------
-// 要素と見本の一覧
+// 一覧
 //---------------------------------------------------------------------
-bool Editor::thumb_cell(const std::string& key, const FlareDef& flare, bool center, const std::string& label, const std::string& drag, const char* tip) {
-	const float w = g_theme.thumb_w, h = g_theme.thumb_h, text_h = ImGui::GetTextLineHeight();
-	ImGui::PushID(key.c_str());
-	const bool pressed = ImGui::InvisibleButton("##cell", { w, h + text_h + 4 });
-	const ImVec2 a = ImGui::GetItemRectMin(), b(a.x + w, a.y + h);
-	const bool over = ImGui::IsItemHovered();
-	ImDrawList* dl = ImGui::GetWindowDrawList();
-	if (ID3D11ShaderResourceView* srv = ImGui::IsItemVisible() ? thumbs_.get(key, flare, center) : nullptr) {
-		dl->AddImageRounded(texture(srv), a, b, { 0, 0 }, { 1, 1 }, IM_COL32_WHITE, g_theme.rounding);
-	} else {
-		dl->AddRectFilled(a, b, IM_COL32_BLACK, g_theme.rounding);
+void Editor::stop_trial() {
+	if (trying_) browser_.clear_selection();
+	trying_ = false;
+}
+
+void Editor::browser_action(const BrowserAction& a) {
+	using Kind = BrowserAction::Kind;
+	switch (a.kind) {
+	case Kind::None:
+		break;
+	case Kind::Preview:
+		trial_ = a.flare;
+		trying_ = true;
+		trial_revision_ = doc_.revision();
+		trial_current_ = doc_.current();
+		break;
+	case Kind::StopPreview:
+		stop_trial();
+		break;
+	case Kind::Apply:
+		stop_trial();
+		doc_.replace(a.flare, a.name);
+		defer([this, id = a.id] { browser_.used(id); });
+		break;
+	case Kind::Append:
+		doc_.append(a.flare, a.name + " を足す");
+		defer([this, id = a.id] { browser_.used(id); });
+		break;
+	case Kind::Create:
+		defer([this, id = a.id, json = a.json] {
+			host::create_at_cursor(json);
+			browser_.used(id);
+		});
+		break;
+	case Kind::Drag:
+		dragging_out_ = a.json;
+		dragging_id_ = a.id;
+		break;
+	case Kind::AddElement:
+		if (a.type == ElementType::Image) defer([this] { choose_media(true); });
+		else doc_.add(make_element(a.type));
+		break;
 	}
-	if (over) dl->AddRect(a, b, color32(g_theme.accent), g_theme.rounding, 2);
-	const float tw = ImGui::CalcTextSize(label.c_str()).x;
-	dl->PushClipRect({ a.x, b.y }, { b.x, b.y + text_h + 4 }, true);
-	dl->AddText({ a.x + std::max((w - tw) * 0.5f, 0.0f), b.y + 2 }, color32(over ? g_theme.text : mix(g_theme.text, g_theme.text_dim, 0.4f)), label.c_str());
-	dl->PopClipRect();
-	if (!drag.empty()) drag_to_timeline(drag);
-	tooltip(tw > w ? (label + "\n" + tip).c_str() : tip);
-	ImGui::PopID();
-	return pressed && dragging_out_.empty();
 }
 
 void Editor::browser_panel() {
 	if (!ImGui::BeginTabBar("##tabs")) return;
 	if (ImGui::BeginTabItem("レンズ要素")) {
-		ImGui::BeginChild("##elements");
-		static const std::vector<FlareDef> samples = [] {
-			std::vector<FlareDef> list;
-			for (int t = 0; t < static_cast<int>(ElementType::Count); t++) list.push_back(sample_of(static_cast<ElementType>(t)));
-			return list;
-		}();
-		for (int t = 0; t < static_cast<int>(ElementType::Count); t++) {
-			const auto type = static_cast<ElementType>(t);
-			if (t) same_line_if_fits(g_theme.thumb_w);
-			const TypeDesc& d = type_desc(type);
-			if (thumb_cell(std::string("type/") + d.key, samples[static_cast<size_t>(t)], type != ElementType::MultiIris, d.label, "", type == ElementType::Image ? "押すと、画像か動画を選んで足す" : "押すと、今のフレアに足す")) {
-				if (type == ElementType::Image) defer([this] { choose_media(true); });
-				else doc_.add(make_element(type));
-			}
-		}
-		ImGui::EndChild();
+		browser_action(browser_.elements());
 		ImGui::EndTabItem();
 	}
-	if (ImGui::BeginTabItem("見本")) {
-		ImGui::BeginChild("##samples");
-		const auto& list = builtin_presets();
-		static const std::vector<FlareDef> defs = [] {
-			std::vector<FlareDef> out;
-			for (const auto& p : builtin_presets()) { FlareDef d; load_flare(p.json, &d); out.push_back(std::move(d)); }
-			return out;
-		}();
-		for (size_t i = 0; i < list.size(); i++) {
-			if (i) same_line_if_fits(g_theme.thumb_w);
-			ImGui::PushID(static_cast<int>(i));
-			if (thumb_cell("sample/" + std::to_string(i), defs[i], false, list[i].name, list[i].json, "押すと置き換え。右クリックで足す。タイムラインへドラッグもできる")) doc_.replace(defs[i], list[i].name);
-			if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("##menu");
-			if (ImGui::BeginPopup("##menu")) {
-				if (ImGui::MenuItem("このフレアに置き換える")) doc_.replace(defs[i], list[i].name);
-				if (ImGui::MenuItem("今のフレアに足す")) doc_.append(defs[i], list[i].name + " を足す");
-				if (ImGui::MenuItem("カーソル位置に作成")) defer([json = list[i].json] { host::create_at_cursor(json); });
-				ImGui::EndPopup();
-			}
-			ImGui::PopID();
-		}
-		ImGui::EndChild();
+	if (ImGui::BeginTabItem("プリセット")) {
+		browser_action(browser_.presets());
 		ImGui::EndTabItem();
 	}
 	if (ImGui::BeginTabItem("ログ")) {
@@ -838,7 +806,7 @@ void Editor::stack_rows() {
 			if (begin_menu()) {
 				if (ImGui::MenuItem("グループの名前を変える")) action = [this, i] { begin_rename(i, true); };
 				if (ImGui::MenuItem("グループを解除")) action = [this, i] { doc_.select_group(i); doc_.ungroup_selected(); };
-				if (ImGui::MenuItem("グループをファイルに保存…")) action = [this, i, group] { doc_.select_group(i); defer([this, group] { save_file(doc_.selected_flare(group)); }); };
+				if (ImGui::MenuItem("グループをプリセットに保存…")) action = [this, i, group] { doc_.select_group(i); browser_.ask_save(doc_.selected_flare(group)); };
 				if (ImGui::MenuItem("グループごと削除")) action = [this, i] { doc_.select_group(i); doc_.remove_selected(); };
 				end_menu();
 			}
@@ -889,7 +857,7 @@ void Editor::stack_rows() {
 				editor::vary_element(&doc_.edit().elements[static_cast<size_t>(i)], variation_amount_, ++variation_seed_);
 				doc_.commit("ランダム");
 			};
-			if (ImGui::MenuItem("ファイルに保存…")) action = [this] { defer([this] { save_file(doc_.selected_flare(doc_.current_element() ? doc_.current_element()->name : "要素")); }); };
+			if (ImGui::MenuItem("プリセットに保存…")) action = [this] { browser_.ask_save(doc_.selected_flare(doc_.current_element() ? doc_.current_element()->name : "要素")); };
 			ImGui::Separator();
 			if (ImGui::MenuItem("削除", "Delete")) action = [this] { doc_.remove_selected(); };
 			end_menu();
@@ -909,10 +877,10 @@ void Editor::stack_rows() {
 		ImDrawList* dl = ImGui::GetWindowDrawList();
 		const float thumb_h = h - 6, thumb_w = thumb_h * 16 / 9;
 		const TypeDesc& desc = type_desc(e.type);
-		if (ID3D11ShaderResourceView* srv = thumbs_.get(std::string("type/") + desc.key, sample_of(e.type), e.type != ElementType::MultiIris)) {
+		if (ID3D11ShaderResourceView* srv = thumbs_.get(element_key(e.type), element_sample(e.type), element_centered(e.type))) {
 			// 代表の色を掛けて、要素の見分けを付けやすくする
 			const auto& c = e.gradient.back().rgb;
-			dl->AddImageRounded(texture(srv), { x, pos.y + 3 }, { x + thumb_w, pos.y + 3 + thumb_h }, { 0, 0 }, { 1, 1 }, ImGui::ColorConvertFloat4ToU32({ c[0], c[1], c[2], 1 }), g_theme.rounding * 0.5f);
+			dl->AddImageRounded(texture_ref(srv), { x, pos.y + 3 }, { x + thumb_w, pos.y + 3 + thumb_h }, { 0, 0 }, { 1, 1 }, ImGui::ColorConvertFloat4ToU32({ c[0], c[1], c[2], 1 }), g_theme.rounding * 0.5f);
 		}
 		x += thumb_w + gap;
 		if (rename_index_ == i && !rename_group_) {

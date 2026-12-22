@@ -103,6 +103,7 @@ struct Global {
 
 struct FlareDef {
 	std::string name;
+	std::vector<std::string> tags; // 探すための言葉。見た目には関係しない
 	Global global;
 	std::vector<Element> elements;
 };
@@ -116,6 +117,7 @@ template <class T> struct FieldDesc {
 };
 const std::vector<FieldDesc<Element>>& common_fields();
 const std::vector<FieldDesc<Global>>& global_fields();
+inline constexpr size_t kMaxTags = 16;
 inline constexpr float kMaxSeed = 999999;
 inline constexpr float kMaxOffset = 20; // offset・move の範囲(±)
 

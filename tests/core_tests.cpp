@@ -6,7 +6,11 @@
 #include "flare/layout.h"
 #include "flare/model.h"
 #include "flare/presets.h"
+#include "editor/library.h"
 
+#include <filesystem>
+#include <fstream>
+#include <set>
 #include <string>
 
 using namespace flare;
@@ -312,7 +316,121 @@ static void test_variation() {
 	CHECK(save_flare(editor::make_variation(def, 0.5f, 7)) != save_flare(editor::make_variation(def, 0.5f, 8)));
 }
 
+static void write_text(const std::filesystem::path& path, const std::string& text) {
+	std::filesystem::create_directories(path.parent_path());
+	std::ofstream(path, std::ios::binary) << text;
+}
+
+// 文字列を揃える処理
+static void test_library_text() {
+	using namespace editor;
+	CHECK(search_key("ＡｂＣ　ひかり ヒカリ") == "abc ヒカリ ヒカリ");
+	CHECK(search_key("\xff\xc3") == "\xef\xbf\xbd\xef\xbf\xbd");
+	CHECK(safe_file_name("a/b:c*?") == "a_b_c__" && safe_file_name(" 夕日. ") == "夕日" && safe_file_name("..") == "名前なし" && safe_file_name("") == "名前なし");
+	CHECK(safe_file_name("CON") == "_CON" && safe_file_name("com1.x") == "_com1.x" && safe_file_name("COMET") == "COMET");
+	const std::string longname = safe_file_name(std::string(100, 'a') + std::string("あああああああああああああああああああああああああああああ"));
+	CHECK(longname.size() <= 150 && (longname.size() - 100) % 3 == 0);
+	CHECK((split_tags(" 青, 横線、 青 ,,夜") == std::vector<std::string>{ "青", "横線", "夜" }) && join_tags({ "a", "b" }) == "a, b");
+}
+
+// 一覧: 保存・分類・検索・お気に入り・まとめて書き出し
+static void test_library() {
+	namespace fs = std::filesystem;
+	using namespace editor;
+	using Scope = PresetFilter::Scope;
+	const fs::path dir = fs::temp_directory_path() / fs::u8path("flare_library_試験");
+	fs::remove_all(dir);
+	const std::string root = dir.u8string();
+	const size_t builtin = builtin_presets().size();
+	const auto count = [](const Library& lib, Scope scope, const std::string& folder = "", const std::string& text = "") {
+		PresetFilter f;
+		f.scope = scope;
+		f.folder = folder;
+		f.text = text;
+		return lib.filter(f).size();
+	};
+	Library lib;
+	lib.open(root);
+	CHECK(!fs::exists(dir)); // 使うまでフォルダーを作らない
+	CHECK(builtin >= 20 && lib.presets().size() == builtin && lib.categories().size() >= 5);
+	std::set<std::string> ids;
+	size_t sum = 0;
+	for (const Preset& p : lib.presets()) CHECK(ids.insert(p.id).second && !p.flare.tags.empty());
+	for (const std::string& c : lib.categories()) sum += count(lib, Scope::Builtin, c);
+	CHECK(sum == builtin);
+
+	// 検索: 名前・タグ・要素の種類。言葉はすべて含むもの
+	CHECK(count(lib, Scope::All, "", "あなもるふぃっく") >= 3);
+	CHECK(count(lib, Scope::All, "", "caustic") >= 2 && count(lib, Scope::All, "", "CAUSTIC　夜") < count(lib, Scope::All, "", "caustic"));
+	CHECK(count(lib, Scope::All, "", "ありえない言葉") == 0);
+
+	// 保存
+	FlareDef def;
+	def.name = "夕焼け/テスト";
+	def.tags = { "赤" };
+	def.elements = { make_element(ElementType::Ring) };
+	std::string id;
+	CHECK(lib.save(def, "空\\../夕方", "", false, &id) == Library::Saved::Ok);
+	CHECK(id == "user/空/夕方/夕焼け_テスト.lfpreset" && lib.find(id) && lib.find(id)->name == "夕焼け/テスト");
+	CHECK(fs::exists(fs::u8path(lib.path_of(*lib.find(id)))) && lib.folders().size() == 2);
+	CHECK(count(lib, Scope::User, "空") == 1 && count(lib, Scope::User, "空/夕") == 0 && count(lib, Scope::User, "", "赤 ring") == 1);
+	CHECK(lib.save(def, "空/夕方", "", false, nullptr) == Library::Saved::Exists);
+	def.elements.push_back(make_element(ElementType::Glow));
+	CHECK(lib.save(def, "空/夕方", "", true, nullptr) == Library::Saved::Ok && lib.find(id)->flare.elements.size() == 2);
+
+	// お気に入りと最近は、名前を変えても付いてくる。開き直しても残る
+	const std::string first = lib.presets().front().id;
+	lib.set_favorite(id, true);
+	lib.set_favorite(first, true);
+	lib.touch(first);
+	lib.touch(id);
+	lib.touch(first);
+	const std::string old = id;
+	def.name = "別の名前";
+	CHECK(lib.save(def, "", old, false, &id) == Library::Saved::Ok && id == "user/別の名前.lfpreset" && !lib.find(old));
+	Library again;
+	again.open(root);
+	CHECK(again.is_favorite(id) && !again.is_favorite(old) && count(again, Scope::Favorite) == 2);
+	PresetFilter recent;
+	recent.scope = Scope::Recent;
+	const auto list = again.filter(recent);
+	CHECK(list.size() == 2 && list[0]->id == first && list[1]->id == id);
+
+	// 壊れたファイルは飛ばして数える。エクスプローラーで変えた名前を使う
+	write_text(fs::u8path(root) / "Presets" / "bad.lfpreset", "{");
+	write_text(fs::u8path(root) / "Presets" / "renamed.LFPRESET", save_flare(def));
+	write_text(fs::u8path(root) / "Presets" / "memo.txt", "x");
+	again.reload();
+	CHECK(again.broken() == 1 && count(again, Scope::User) == 2 && again.find("user/renamed.LFPRESET") && again.find("user/renamed.LFPRESET")->name == "renamed");
+
+	// まとめて書き出して、別の場所に取り込む
+	const std::string pack = (dir / "pack.lfpack").u8string();
+	PresetFilter all;
+	CHECK(Library::export_pack(again.filter(all), "まとめ", pack));
+	Library other;
+	const fs::path dir2 = fs::temp_directory_path() / "flare_library_2";
+	fs::remove_all(dir2);
+	other.open(dir2.u8string());
+	CHECK(other.import_file(pack) == static_cast<int>(builtin) + 2 && count(other, Scope::User, "まとめ") == builtin + 2);
+	CHECK(count(other, Scope::User, "まとめ/" + other.categories()[0]) == count(other, Scope::Builtin, other.categories()[0]));
+	CHECK(other.import_file(pack) == 0); // 同じものは取り込まない
+	const std::string one = again.path_of(*again.find(id));
+	CHECK(other.import_file(one) == 1 && other.find("user/別の名前.lfpreset"));
+	def.elements.clear();
+	write_text(fs::u8path(one), save_flare(def));
+	CHECK(other.import_file(one) == 1 && other.find("user/別の名前 (2).lfpreset"));
+	CHECK(other.import_file((dir / "memo.txt").u8string()) == -1 && other.import_file(root + "/none") == -1);
+
+	// 悪意のあるフォルダー名でも、外には書かない
+	write_text(dir / "evil.lfpack", R"({"pack":"..","presets":[{"folder":"../../../x","flare":{"schema":1,"name":"../y","elements":[]}}]})");
+	CHECK(other.import_file((dir / "evil.lfpack").u8string()) == 1 && other.find("user/名前なし/x/.._y.lfpreset"));
+	fs::remove_all(dir);
+	fs::remove_all(dir2);
+}
+
 int main() {
+	test_library_text();
+	test_library();
 	test_json();
 	test_model();
 	test_color();

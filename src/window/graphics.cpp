@@ -4,6 +4,7 @@
 
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <vector>
 
@@ -172,17 +173,31 @@ ID3D11ShaderResourceView* Thumbnails::get(const std::string& key, const FlareDef
 	}
 	budget_--;
 	ComPtr<ID3D11ShaderResourceView> srv;
-	if (auto tex = make_texture(gfx_.device.Get(), kWidth, kHeight, kDrawBind)) {
-		host::FlareSettings s;
-		s.light_x = center ? 0 : -kWidth * 0.22;
-		s.light_y = center ? 0 : -kHeight * 0.18;
-		s.finish.bloom = 0.15f;
-		if (renderer_.render(gfx_.ctx.Get(), tex.Get(), flare, host::make_frame(s, kWidth, kHeight, kWidth, kHeight, 1.0f), s.finish, host::media_source(), nullptr)) {
-			gfx_.device->CreateShaderResourceView(tex.Get(), nullptr, &srv);
-		}
-	}
+	const auto tex = make_texture(gfx_.device.Get(), kWidth, kHeight, kDrawBind);
+	if (tex && draw(tex.Get(), flare, center, 0)) gfx_.device->CreateShaderResourceView(tex.Get(), nullptr, &srv);
 	items_[key] = srv;
 	return srv.Get();
+}
+
+bool Thumbnails::draw(ID3D11Texture2D* tex, const FlareDef& flare, bool center, double seconds) {
+	host::FlareSettings s;
+	// 動かすときは、止まっている絵の位置から始めて、光源をゆっくり回す
+	const double x = std::cos(seconds * 1.3), y = std::sin(seconds * 1.3);
+	s.light_x = center ? 0 : -kWidth * 0.22 * x;
+	s.light_y = center ? 0 : -kHeight * (0.18 * x - 0.16 * y);
+	s.time = seconds;
+	s.evolution_speed = 30;
+	s.finish.bloom = 0.15f;
+	return renderer_.render(gfx_.ctx.Get(), tex, flare, host::make_frame(s, kWidth, kHeight, kWidth, kHeight, 1.0f), s.finish, host::media_source(), nullptr);
+}
+
+ID3D11ShaderResourceView* Thumbnails::live(const FlareDef& flare, bool center, double seconds) {
+	if (!renderer_.ready()) return nullptr;
+	if (!live_tex_) {
+		live_tex_ = make_texture(gfx_.device.Get(), kWidth, kHeight, kDrawBind);
+		if (!live_tex_ || FAILED(gfx_.device->CreateShaderResourceView(live_tex_.Get(), nullptr, &live_srv_))) return nullptr;
+	}
+	return draw(live_tex_.Get(), flare, center, seconds) ? live_srv_.Get() : nullptr;
 }
 
 //---------------------------------------------------------------------

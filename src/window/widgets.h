@@ -38,7 +38,7 @@ bool section_header(const char* label, bool default_open, std::vector<Row>& rows
 bool gradient_editor(std::vector<ColorStop>* stops, int* selected);
 
 //--- 絵のボタン(文字の無いフォントでも出るように、線で描く) ---
-enum class Icon { Eye, Solo, Lock, Play, Stop, Reset, Arrow };
+enum class Icon { Eye, Solo, Lock, Play, Stop, Reset, Arrow, Star };
 bool icon_button(const char* id, Icon icon, bool on, const char* tip, float size);
 void draw_icon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 color, bool on);
 

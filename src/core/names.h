@@ -15,4 +15,8 @@
 #define FLARE_LABEL L"光効果"
 // プリセットファイル(中身はフレアの JSON)
 #define FLARE_PRESET_EXT L".lfpreset"
+// 複数のプリセットを1つにまとめたファイル
+#define FLARE_PACK_EXT L".lfpack"
+#define FLARE_PACK_FILTER L"LuminousFlare プリセット集 (*.lfpack)\0*.lfpack\0"
+#define FLARE_IMPORT_FILTER L"プリセットとプリセット集\0*.lfpreset;*.lfpack\0"
 #define FLARE_PRESET_FILTER L"LuminousFlare プリセット (*.lfpreset)\0*.lfpreset\0"
