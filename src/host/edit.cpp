@@ -203,7 +203,11 @@ bool read_focus_values(FocusValues* out) {
 		LightOptions& o = s.source;
 		o.kind = static_cast<LightKind>(select(item::kSource, item::kSourceList, 0));
 		o.extra_count = select(item::kExtraCount, item::kExtraCountList, 0);
+		track(item::kLightZ, &s.light_z);
+		track(item::kFacingX, &o.facing_x);
+		track(item::kFacingY, &o.facing_y);
 		for (int i = 0; i < item::kExtraMax; i++) {
+			track(item::kExtraZ[i], &o.extra[i].z);
 			track(item::kExtraX[i], &o.extra[i].x);
 			track(item::kExtraY[i], &o.extra[i].y);
 			track(item::kExtraBrightness[i], &o.extra[i].brightness);
@@ -219,41 +223,46 @@ bool read_focus_values(FocusValues* out) {
 		o.only = static_cast<int>(only);
 		o.layer = static_cast<int>(layer);
 		o.edge = { static_cast<float>(fade / 100), static_cast<float>(weaken / 100), static_cast<float>(width / 100) };
-		if (o.kind == LightKind::Point) {
-			place_points(&s, c.out->scene_w, c.out->scene_h);
-		} else if (last_lights(c.out->object, &c.out->snapshot)) {
-			// 自動で決まる光源は、本体が最後に描いたときのものを使う
-			c.out->has_snapshot = true;
-			s.lights = c.out->snapshot.lights;
-		}
+		double size = 50, dim = 50, reference = 0, facing = 0, spread = 120;
+		track(item::kDepthSize, &size);
+		track(item::kDepthBrightness, &dim);
+		track(item::kDepthReference, &reference);
+		track(item::kFacing, &facing);
+		track(item::kSpread, &spread);
+		o.depth = { static_cast<float>(size / 100), static_cast<float>(dim / 100), static_cast<float>(reference), static_cast<float>(facing / 100), static_cast<float>(spread) };
+		// 自動で決まる光源とカメラは、本体が最後に描いたときのものを使う
+		c.out->has_snapshot = o.kind != LightKind::Point && last_lights(c.out->object, &c.out->snapshot);
+		if (o.kind == LightKind::Point || o.kind == LightKind::Space) place_points(&s, c.out->snapshot, c.out->scene_w, c.out->scene_h);
+		else if (c.out->has_snapshot) s.lights = c.out->snapshot.lights;
 		c.out->json = text(item::kData);
 		c.out->valid = true;
 	});
 	return ok && out->valid;
 }
 
-bool write_focus_point(int point, double x, double y) {
-	struct P { const wchar_t *name_x, *name_y; double x, y; bool done; } p{ item::kLightX, item::kLightY, x, y, false };
+bool write_focus_point(int point, double x, double y, const double* z) {
+	struct P { const wchar_t *name_x, *name_y, *name_z; double x, y; const double* z; bool done; } p{ item::kLightX, item::kLightY, item::kLightZ, x, y, z, false };
 	if (point == PointCenter) { p.name_x = item::kCenterX; p.name_y = item::kCenterY; }
 	else if (point == PointOffset) { p.name_x = item::kOffsetX; p.name_y = item::kOffsetY; }
-	else if (point >= PointExtra && point < PointExtra + item::kExtraMax) { p.name_x = item::kExtraX[point - PointExtra]; p.name_y = item::kExtraY[point - PointExtra]; }
+	else if (point >= PointExtra && point < PointExtra + item::kExtraMax) { p.name_x = item::kExtraX[point - PointExtra]; p.name_y = item::kExtraY[point - PointExtra]; p.name_z = item::kExtraZ[point - PointExtra]; }
 	const bool ok = g_edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* edit) {
 		auto& p = *static_cast<P*>(param);
 		OBJECT_HANDLE obj = edit->get_focus_object();
 		const wchar_t* eff = our_effect(edit, obj);
 		if (!eff) return;
-		char bx[32], by[32];
+		char bx[32], by[32], bz[32];
 		std::snprintf(bx, sizeof(bx), "%.2f", p.x);
 		std::snprintf(by, sizeof(by), "%.2f", p.y);
+		std::snprintf(bz, sizeof(bz), "%.2f", p.z ? *p.z : 0.0);
 		// 移動が付いた項目に1つの値を書くと移動が消えるので、付いていたら書かない
-		for (const wchar_t* name : { p.name_x, p.name_y }) {
+		for (const wchar_t* name : { p.name_x, p.name_y, p.z ? p.name_z : p.name_y }) {
 			TRACK_INFO ti = {};
 			if (edit->get_object_track_info(obj, eff, name, &ti, sizeof(ti)) && ti.mode) {
 				FWARN(L"「%ls」に移動が付いているので、窓のプレビューからは動かしません(本体の画面のアンカーを使ってください)", name);
 				return;
 			}
 		}
-		p.done = edit->set_object_item_value(obj, eff, p.name_x, bx) && edit->set_object_item_value(obj, eff, p.name_y, by);
+		p.done = edit->set_object_item_value(obj, eff, p.name_x, bx) && edit->set_object_item_value(obj, eff, p.name_y, by) && (!p.z || edit->set_object_item_value(obj, eff, p.name_z, bz));
 	});
 	return ok && p.done;
 }

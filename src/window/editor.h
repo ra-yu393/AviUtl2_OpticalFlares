@@ -74,6 +74,7 @@ private:
 	void copy_selected();
 	void paste();
 	void drag_to_timeline(const std::string& json);
+	Point3 focused_point(int point) const; // 「3D座標」の光源の、項目の値
 	void set_point(int point, double x, double y, bool done);
 	void source_properties();
 	View make_view(const FlareDef& flare);

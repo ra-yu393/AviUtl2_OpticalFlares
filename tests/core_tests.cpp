@@ -1,6 +1,7 @@
 // データ構造・JSON・色・四角形の一覧の試験(GPU も Windows も使わない)
 #include "check.h"
 #include "editor/document.h"
+#include "flare/camera.h"
 #include "flare/color.h"
 #include "flare/json.h"
 #include "flare/layout.h"
@@ -554,6 +555,69 @@ static void test_edge() {
 	CHECK(x == 3 && y == 4);
 }
 
+static void test_camera() {
+	const auto near_to = [](double a, double b) { return std::fabs(a - b) < 1e-3 * std::max(1.0, std::fabs(b)); };
+	const auto same = [&](const Point3& a, const Point3& b) { return near_to(a.x, b.x) && near_to(a.y, b.y) && near_to(a.z, b.z); };
+	float x, y, u, v;
+	// 標準の視点では、Z = 0 が画面と重なる。奥へ行くほど中心に寄る
+	const Camera plain;
+	CHECK(plain.project({ 300, -200, 0 }, &x, &y) && x == 300 && y == -200);
+	CHECK(plain.project({ 300, -200, 1024 }, &x, &y) && x == 150 && y == -100);
+	CHECK(!plain.project({ 0, 0, -1024 }, &x, &y) && !plain.project({ 0, 0, -3000 }, &x, &y));
+	// 同じ値から作ったカメラは、標準の視点と同じ
+	Camera c = Camera::look({ 0, 0, -1024 }, { 0, 0, 0 }, { 0, -1, 0 }, 0, 1024);
+	CHECK(same(c.right, plain.right) && same(c.down, plain.down) && same(c.forward, plain.forward));
+	// 右を向くと左へ、上へ動くと下へずれる。時計回りに傾けると、絵は反時計回りに回る
+	c = Camera::look({ 0, 0, -1024 }, { 500, 0, 0 }, { 0, -1, 0 }, 0, 1024);
+	CHECK(c.project({ 0, 0, 0 }, &x, &y) && x < -400 && near_to(y, 0));
+	c = Camera::look({ 0, -100, -1024 }, { 0, -100, 0 }, { 0, -1, 0 }, 0, 1024);
+	CHECK(c.project({ 0, 0, 0 }, &x, &y) && near_to(x, 0) && near_to(y, 100));
+	c = Camera::look({ 0, 0, -1024 }, { 0, 0, 0 }, { 0, -1, 0 }, 90, 1024);
+	CHECK(c.project({ 100, 0, 0 }, &x, &y) && near_to(x, 0) && near_to(y, -100));
+	// おかしな値でも、軸は直交した単位ベクトルのまま
+	for (const Camera& k : { Camera::look({ NAN, 0, 0 }, {}, {}, 0, 0), Camera::look({ 5, 5, 5 }, { 5, 5, 5 }, { 0, 0, 0 }, INFINITY, -1), Camera::look({ 0, -500, 0 }, { 0, 0, 0 }, { 0, -1, 0 }, 0, 500), Camera::look({ 1, 2, 3 }, { -300, 80, 900 }, { 0.1, -0.9, 0.2 }, 25, 700) }) {
+		CHECK(near_to(k.right.length(), 1) && near_to(k.down.length(), 1) && near_to(k.forward.length(), 1));
+		CHECK(near_to(k.right.dot(k.down), 0) && near_to(k.right.dot(k.forward), 0) && same(k.right.cross(k.down), k.forward) && k.distance > 0);
+	}
+	// 画面の位置と奥行きから、元の位置に戻る
+	const Point3 p{ 120, -80, 300 };
+	CHECK(c.project(p, &x, &y) && same(c.at(x, y, c.depth(p)), p));
+
+	// 置き方: 平面の変換は、1点ずつ投影したものと同じ
+	const Placement flat = Placement::make({ 10, 20, 0 }, { 0, 0, 90 }, { 2, 2, 1 }, {});
+	Transform2D::place(10, 20, 90, 2, 2).apply(5, 3, &x, &y);
+	CHECK(flat.view(plain).apply(5, 3, &u, &v) && near_to(u, x) && near_to(v, y));
+	const Placement tilted = Placement::make({ 40, -30, 200 }, { 25, 50, -15 }, { 1.5, 0.7, 1 }, { 12, 8, 0 });
+	c = Camera::look({ 300, -200, -900 }, { 20, 10, 100 }, { 0, -1, 0 }, 10, 1100);
+	const Transform2D view = tilted.view(c);
+	for (const auto& q : { Point3{ 0, 0, 0 }, Point3{ 90, -40, 0 }, Point3{ -200, 150, 0 } }) {
+		CHECK(c.project(tilted.apply(q), &x, &y) && view.apply(static_cast<float>(q.x), static_cast<float>(q.y), &u, &v) && near_to(x, u) && near_to(y, v));
+		CHECK(view.inverse().apply(u, v, &x, &y) && std::fabs(x - q.x) < 0.01 && std::fabs(y - q.y) < 0.01);
+	}
+	// 中心をずらすと、絵は反対へ動く。回転は Z、Y、X の順
+	CHECK(same(Placement::make({ 0, 0, 0 }, {}, { 1, 1, 1 }, { 100, 0, 0 }).apply({}), { -100, 0, 0 }));
+	CHECK(same(Placement::make({}, { 90, 0, 90 }, { 1, 1, 1 }, {}).apply({ 1, 0, 0 }), { 0, 0, 1 }));
+	CHECK(same(Placement::make({}, {}, { 1, 1, 1 }, {}).front(), { 0, 0, -1 }));
+
+	// 奥行きと向き
+	const auto lit = [&](const Point3& at, const Point3* front, const DepthParams& d) { LightSource l; place_light(&l, plain, at, front, d); return l; };
+	DepthParams d;
+	CHECK(near_to(lit({ 0, 0, 0 }, nullptr, d).scale, 1) && near_to(lit({ 0, 0, 0 }, nullptr, d).brightness, 1));
+	d.size = d.brightness = 1;
+	CHECK(near_to(lit({ 0, 0, 1024 }, nullptr, d).scale, 0.5) && near_to(lit({ 0, 0, 1024 }, nullptr, d).brightness, 0.25));
+	d.reference = 2048;
+	CHECK(near_to(lit({ 0, 0, 1024 }, nullptr, d).scale, 1));
+	d = DepthParams{};
+	CHECK(lit({ 0, 0, -1100 }, nullptr, d).brightness == 0 && lit({ 0, 0, -1020 }, nullptr, d).brightness == 0);
+	float last = 1e9f;
+	for (int z = -900; z < 20000; z += 100) { const float b = lit({ 0, 0, static_cast<double>(z) }, nullptr, d).brightness; CHECK(b > 0 && b <= last); last = b; }
+	d.facing = 1; d.spread = 90;
+	const Point3 toward{ 0, 0, -1 }, side{ 1, 0, 0 };
+	CHECK(near_to(lit({ 0, 0, 0 }, &toward, d).brightness, 1) && lit({ 0, 0, 0 }, &side, d).brightness == 0);
+	d.facing = 0.25f;
+	CHECK(near_to(lit({ 0, 0, 0 }, &side, d).brightness, 0.75));
+}
+
 // 光源がいくつもあるときの四角形
 static void test_lights() {
 	FlareDef d;
@@ -580,6 +644,7 @@ int main() {
 	test_spots();
 	test_outline();
 	test_edge();
+	test_camera();
 	test_lights();
 	test_library_text();
 	test_library();

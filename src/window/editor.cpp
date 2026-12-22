@@ -144,9 +144,19 @@ void Editor::retry() {
 	if (pending_write_) write_back(true);
 }
 
+Point3 Editor::focused_point(int point) const {
+	const host::FlareSettings& s = focus_.settings;
+	if (point < host::PointExtra) return { s.light_x, s.light_y, s.light_z };
+	const auto& e = s.source.extra[point - host::PointExtra];
+	return { e.x, e.y, e.z };
+}
+
 void Editor::set_point(int point, double x, double y, bool done) {
 	host::FlareSettings& s = focus_.settings;
-	if (point == host::PointCenter) {
+	const bool space = s.source.kind == host::LightKind::Space && point != host::PointCenter;
+	if (space) {
+		host::move_point(&s, focus_.snapshot, point, static_cast<float>(x), static_cast<float>(y));
+	} else if (point == host::PointCenter) {
 		s.center_x = x;
 		s.center_y = y;
 	} else if (point == host::PointOffset) {
@@ -164,8 +174,10 @@ void Editor::set_point(int point, double x, double y, bool done) {
 		s.light_x = x;
 		s.light_y = y;
 	}
-	if (s.source.kind == host::LightKind::Point) host::place_points(&s, focus_.scene_w, focus_.scene_h);
-	if (done && linked_) defer([point, x, y] { host::write_focus_point(point, x, y); });
+	if (s.source.kind == host::LightKind::Point || s.source.kind == host::LightKind::Space) host::place_points(&s, focus_.snapshot, focus_.scene_w, focus_.scene_h);
+	if (!done || !linked_) return;
+	if (space) defer([point, p = focused_point(point)] { host::write_focus_point(point, p.x, p.y, &p.z); });
+	else defer([point, x, y] { host::write_focus_point(point, x, y); });
 }
 
 void Editor::refresh_background() {
@@ -601,10 +613,16 @@ void Editor::preview_panel() {
 	if (s.source.kind == host::LightKind::Point) {
 		handles.push_back({ host::PointLight, to_screen(s.light_x, s.light_y) });
 		for (int i = 0; i < s.source.extra_count; i++) handles.push_back({ host::PointExtra + i, to_screen(s.source.extra[i].x, s.source.extra[i].y) });
+	} else if (s.source.kind == host::LightKind::Space) {
+		// カメラより後ろの光源は動かせない
+		float x, y;
+		for (int i = -1; i < s.source.extra_count; i++) {
+			const int point = i < 0 ? static_cast<int>(host::PointLight) : host::PointExtra + i;
+			if (host::locate_point(s, focus_.snapshot, point, &x, &y)) handles.push_back({ point, to_screen(x, y) });
+		}
 	} else if (focus_.has_snapshot && focus_.snapshot.has_offset) {
 		float x, y;
-		focus_.snapshot.offset.apply(static_cast<float>(s.source.offset_x), static_cast<float>(s.source.offset_y), &x, &y);
-		handles.push_back({ host::PointOffset, to_screen(x, y) });
+		if (focus_.snapshot.offset.apply(static_cast<float>(s.source.offset_x), static_cast<float>(s.source.offset_y), &x, &y)) handles.push_back({ host::PointOffset, to_screen(x, y) });
 	}
 	const bool has_light = !handles.empty();
 	handles.push_back({ host::PointCenter, center });
@@ -624,7 +642,8 @@ void Editor::preview_panel() {
 		dl->PushClipRect(a, b, true);
 		const auto axis = [&](ImVec2 p, float alpha) { dl->AddLine(p, { center.x * 2 - p.x, center.y * 2 - p.y }, color32(g_theme.accent, alpha)); };
 		// 自動で決まった光源は、位置だけを小さく示す
-		if (s.source.kind != host::LightKind::Point && s.lights) for (const LightSource& l : *s.lights) {
+		if (s.source.kind != host::LightKind::Point && s.source.kind != host::LightKind::Space && s.lights) for (const LightSource& l : *s.lights) {
+			if (!(l.brightness > 0)) continue;
 			const ImVec2 p = to_screen(l.x, l.y);
 			axis(p, 0.2f);
 			dl->AddCircle(p, g_theme.handle * 0.4f, color32(g_theme.accent, 0.9f), 0, 1.5f);
@@ -1027,6 +1046,11 @@ void Editor::source_properties() {
 		ImGui::SameLine(ImGui::GetContentRegionAvail().x * g_theme.label_ratio);
 		ImGui::SetNextItemWidth(-1);
 	};
+	const auto note = [](const char* text) {
+		ImGui::PushStyleColor(ImGuiCol_Text, color(g_theme.text_dim));
+		ImGui::TextWrapped("%s", text);
+		ImGui::PopStyleColor();
+	};
 	const auto select = [&](const char* label, const wchar_t* name, const FILTER_ITEM_SELECT::ITEM* list, int now) {
 		line(label);
 		std::string shown;
@@ -1049,8 +1073,27 @@ void Editor::source_properties() {
 		focus_.has_snapshot = false; // 本体が描き直すまで、前の種類の光源を出しておく
 		focus_.snapshot = host::LightSnapshot{};
 	}
-	if (o.kind == LightKind::Point) {
-		o.extra_count = select("追加の数", item::kExtraCount, item::kExtraCountList, o.extra_count);
+	if (o.kind == LightKind::Point || o.kind == LightKind::Space) {
+		const int count = select("追加の数", item::kExtraCount, item::kExtraCountList, o.extra_count);
+		const bool changed = count != o.extra_count || o.kind != before;
+		o.extra_count = count;
+		if (o.kind == LightKind::Space) {
+			for (int i = -1; i < o.extra_count; i++) {
+				const int point = i < 0 ? static_cast<int>(host::PointLight) : host::PointExtra + i;
+				double& z = i < 0 ? focus_.settings.light_z : o.extra[i].z;
+				line(i < 0 ? "奥行き Z" : ("奥行き Z" + std::to_string(i + 2)).c_str());
+				float value = static_cast<float>(z);
+				ImGui::PushID(point);
+				if (ImGui::DragFloat("##z", &value, 4.0f, -8000.0f, 8000.0f, "%.1f")) {
+					z = value;
+					host::place_points(&focus_.settings, focus_.snapshot, focus_.scene_w, focus_.scene_h);
+				}
+				if (ImGui::IsItemDeactivatedAfterEdit()) defer([point, p = focused_point(point)] { host::write_focus_point(point, p.x, p.y, &p.z); });
+				ImGui::PopID();
+				tooltip("プラスで奥、マイナスで手前。カメラからの距離で、大きさと明るさが変わる(「カメラ」の設定項目)");
+			}
+		}
+		if (changed) host::place_points(&focus_.settings, focus_.snapshot, focus_.scene_w, focus_.scene_h);
 	} else {
 		line("対象");
 		const auto label_of = [](const host::LayerEntry& e) { return "レイヤー" + std::to_string(e.layer + 1) + (e.name.empty() ? "" : ": " + e.name); };
@@ -1074,9 +1117,12 @@ void Editor::source_properties() {
 		} else {
 			state = "本体の画面に描かれると、ここに反映されます";
 		}
-		ImGui::PushStyleColor(ImGuiCol_Text, color(g_theme.text_dim));
-		ImGui::TextWrapped("%s", state.c_str());
-		ImGui::PopStyleColor();
+		note(state.c_str());
+	}
+	if (focus_.has_snapshot && (o.kind == LightKind::Space || o.kind == LightKind::Object)) {
+		using View = host::LightSnapshot::View;
+		const View v = focus_.snapshot.view;
+		note(v == View::Camera ? "視点: カメラ制御" : v == View::Edit ? "視点: 編集用の視点" : "視点: 標準(このフレアはカメラ制御の対象になっていません)");
 	}
 	ImGui::PopID();
 	ImGui::Spacing();

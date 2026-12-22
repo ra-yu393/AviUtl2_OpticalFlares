@@ -23,6 +23,10 @@ inline constexpr const wchar_t* kExtraCount = L"光源::追加の数";
 inline constexpr int kExtraMax = 5;
 inline constexpr const wchar_t* kExtraX[kExtraMax] = { L"光源::X2", L"光源::X3", L"光源::X4", L"光源::X5", L"光源::X6" };
 inline constexpr const wchar_t* kExtraY[kExtraMax] = { L"光源::Y2", L"光源::Y3", L"光源::Y4", L"光源::Y5", L"光源::Y6" };
+inline constexpr const wchar_t* kLightZ = L"光源::Z";
+inline constexpr const wchar_t* kExtraZ[kExtraMax] = { L"光源::Z2", L"光源::Z3", L"光源::Z4", L"光源::Z5", L"光源::Z6" };
+inline constexpr const wchar_t* kFacingX = L"光源::向きX";
+inline constexpr const wchar_t* kFacingY = L"光源::向きY";
 inline constexpr const wchar_t* kExtraBrightness[kExtraMax] = { L"光源::明るさ2", L"光源::明るさ3", L"光源::明るさ4", L"光源::明るさ5", L"光源::明るさ6" };
 inline constexpr const wchar_t* kLayer = L"光源::レイヤー";
 inline constexpr const wchar_t* kOffsetX = L"光源::Xのずれ";
@@ -45,6 +49,12 @@ inline constexpr const wchar_t* kResolution = L"光源::細かさ";
 inline constexpr const wchar_t* kEdgeFade = L"画面外::消えるまでの距離";
 inline constexpr const wchar_t* kEdgeWeaken = L"画面外::端で弱める";
 inline constexpr const wchar_t* kEdgeWidth = L"画面外::端の幅";
+inline constexpr const wchar_t* kDepthSize = L"カメラ::距離で大きさを変える";
+inline constexpr const wchar_t* kDepthBrightness = L"カメラ::距離で明るさを変える";
+inline constexpr const wchar_t* kDepthReference = L"カメラ::基準の距離";
+inline constexpr const wchar_t* kFacing = L"カメラ::向きで弱める";
+inline constexpr const wchar_t* kSpread = L"カメラ::光の広がり";
+inline constexpr const wchar_t* kPinned = L"カメラ::画面に固定する";
 inline constexpr const wchar_t* kToneMap = L"仕上げ::トーンマッピング";
 inline constexpr const wchar_t* kBloom = L"仕上げ::ブルーム強さ";
 inline constexpr const wchar_t* kBloomRadius = L"仕上げ::ブルーム広がり";
@@ -55,7 +65,7 @@ inline constexpr const wchar_t* kData = L"フレア::データ";
 
 // 値は gpu/flare_renderer.h と flare/color.h の enum と同じ
 // 値は LightKind と同じ
-inline FILTER_ITEM_SELECT::ITEM kSourceList[] = { { L"座標", 0 }, { L"オブジェクトに付ける", 1 }, { L"明るい部分", 2 }, { L"形の輪郭", 3 }, { nullptr, 0 } };
+inline FILTER_ITEM_SELECT::ITEM kSourceList[] = { { L"座標", 0 }, { L"3D座標", 4 }, { L"オブジェクトに付ける", 1 }, { L"明るい部分", 2 }, { L"形の輪郭", 3 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kExtraCountList[] = { { L"なし", 0 }, { L"1個", 1 }, { L"2個", 2 }, { L"3個", 3 }, { L"4個", 4 }, { L"5個", 5 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kOutlineByList[] = { { L"不透明度", 0 }, { L"明るさ", 1 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kOutlineRangeList[] = { { L"いちばん長い輪郭", 0 }, { L"すべての輪郭", 1 }, { nullptr, 0 } };

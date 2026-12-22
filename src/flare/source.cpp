@@ -278,31 +278,43 @@ float edge_factor(float x, float y, float width, float height, const EdgeParams&
 //---------------------------------------------------------------------
 // 変換
 //---------------------------------------------------------------------
+bool Transform2D::apply(float x, float y, float* ox, float* oy) const {
+	const double w = m[6] * x + m[7] * y + m[8];
+	const double px = (m[0] * x + m[1] * y + m[2]) / w, py = (m[3] * x + m[4] * y + m[5]) / w;
+	const bool ok = w > 1e-6 && std::fabs(px) < 1e7 && std::fabs(py) < 1e7;
+	*ox = ok ? static_cast<float>(px) : 0;
+	*oy = ok ? static_cast<float>(py) : 0;
+	return ok;
+}
+
 Transform2D Transform2D::then(const Transform2D& n) const {
 	Transform2D r;
-	r.m[0] = n.m[0] * m[0] + n.m[1] * m[2]; r.m[1] = n.m[0] * m[1] + n.m[1] * m[3];
-	r.m[2] = n.m[2] * m[0] + n.m[3] * m[2]; r.m[3] = n.m[2] * m[1] + n.m[3] * m[3];
-	n.apply(t[0], t[1], &r.t[0], &r.t[1]);
+	for (size_t i = 0; i < 3; i++) for (size_t j = 0; j < 3; j++) r.m[i * 3 + j] = n.m[i * 3] * m[j] + n.m[i * 3 + 1] * m[3 + j] + n.m[i * 3 + 2] * m[6 + j];
 	return r;
 }
 
 Transform2D Transform2D::inverse() const {
-	const float det = m[0] * m[3] - m[1] * m[2];
 	Transform2D r;
-	if (!std::isfinite(det) || std::fabs(det) < 1e-9f) return r;
-	r.m[0] = m[3] / det; r.m[1] = -m[1] / det;
-	r.m[2] = -m[2] / det; r.m[3] = m[0] / det;
-	r.t[0] = -(r.m[0] * t[0] + r.m[1] * t[1]);
-	r.t[1] = -(r.m[2] * t[0] + r.m[3] * t[1]);
+	const double a = m[4] * m[8] - m[5] * m[7], b = m[5] * m[6] - m[3] * m[8], c = m[3] * m[7] - m[4] * m[6];
+	const double det = m[0] * a + m[1] * b + m[2] * c;
+	if (!std::isfinite(det) || std::fabs(det) < 1e-9) return r;
+	const double v[9] = { a, m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4], b, m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5], c, m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3] };
+	for (size_t i = 0; i < 9; i++) r.m[i] = v[i] / det;
+	return r;
+}
+
+Transform2D Transform2D::shift(float x, float y) {
+	Transform2D r;
+	r.m[2] = x;
+	r.m[5] = y;
 	return r;
 }
 
 Transform2D Transform2D::place(float x, float y, float degrees, float sx, float sy) {
-	const float a = degrees * 3.14159265f / 180, c = std::cos(a), s = std::sin(a);
+	const double a = degrees * 3.14159265358979 / 180, c = std::cos(a), s = std::sin(a);
 	Transform2D r;
-	r.m[0] = c * sx; r.m[1] = -s * sy;
-	r.m[2] = s * sx; r.m[3] = c * sy;
-	r.t[0] = x; r.t[1] = y;
+	r.m[0] = c * sx; r.m[1] = -s * sy; r.m[2] = x;
+	r.m[3] = s * sx; r.m[4] = c * sy; r.m[5] = y;
 	return r;
 }
 

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "../flare/camera.h"
 #include "../gpu/flare_renderer.h"
 
 struct CACHE_HANDLE;
@@ -62,12 +63,13 @@ void release_filters();
 double filter_gpu_ms();
 
 // 光源の決め方。値は items.h の kSourceList と同じ
-enum class LightKind : int { Point = 0, Object, Spots, Outline };
+enum class LightKind : int { Point = 0, Object, Spots, Outline, Space };
 struct LightOptions {
 	LightKind kind = LightKind::Point;
 	int only = 0;            // 1 から数えた番号の光源だけを描く。0 ならすべて
 	int extra_count = 0;     // 座標のときに足す光源
-	struct Extra { double x = 0, y = 0, brightness = 100; } extra[5];
+	struct Extra { double x = 0, y = 0, z = 0, brightness = 100; } extra[5];
+	double facing_x = 0, facing_y = 0; // 3D座標の光の向き(度)。0 で手前
 	int layer = 0;           // 1 から数えたレイヤー。0 なら自動
 	double offset_x = 0, offset_y = 0;
 	double delay = 0, smooth = 0; // 秒
@@ -78,11 +80,12 @@ struct LightOptions {
 	OutlineParams outline;
 	int resolution = 128;
 	EdgeParams edge;
+	DepthParams depth;
 };
 
 // オブジェクトの項目の値(位置はシーンのピクセル、中心からのずれ)
 struct FlareSettings {
-	double light_x = -300, light_y = -200;
+	double light_x = -300, light_y = -200, light_z = 0; // light_z は種類が「3D座標」のときだけ使う
 	double center_x = 0, center_y = 0;
 	double brightness = 100, scale = 100, rotation = 0;
 	std::array<float, 3> tint{ 1, 1, 1 };
@@ -93,8 +96,6 @@ struct FlareSettings {
 	LightOptions source;
 	std::optional<std::vector<LightSource>> lights; // 決まった光源(中心からのずれ)。無ければ light_x, light_y の1つ
 };
-// 種類が「座標」のときの光源を決めて settings.lights に入れる
-void place_points(FlareSettings* settings, int width, int height);
 // width x height の画像に描くときの値。zoom は縮小プレビュー用の倍率
 FrameParams make_frame(const FlareSettings& s, int width, int height, int out_width, int out_height, float zoom);
 
@@ -121,7 +122,16 @@ struct LightSnapshot {
 	Transform2D offset;      // 「ずれ」の値から位置への変換(1つめの光源)
 	bool has_offset = false;
 	bool found = true;       // 対象のオブジェクトや画像があったか
+	enum class View { Plain, Camera, Edit } view = View::Plain; // 標準の視点・カメラ制御・編集用の視点
+	Camera camera;
+	Transform2D to_image;    // 画面の位置から、フレアを描く画像の中の位置への変換
 };
+// 種類が「座標」「3D座標」のときの光源を決めて settings.lights に入れる。カメラは最後に描いたときのもの
+void place_points(FlareSettings* settings, const LightSnapshot& last, int width, int height);
+// 「3D座標」の光源の点(PointLight か PointExtra + n)の、画像の中の位置。カメラより後ろなら false
+bool locate_point(const FlareSettings& settings, const LightSnapshot& last, int point, float* x, float* y);
+// 画像の中の位置へ、奥行きを変えずに動かす
+void move_point(FlareSettings* settings, const LightSnapshot& last, int point, float x, float y);
 
 // 選択中のオブジェクトのフレアの値
 struct FocusValues {
@@ -131,14 +141,15 @@ struct FocusValues {
 	int64_t object = 0;     // オブジェクトID
 	int scene_w = 1920, scene_h = 1080;
 	FlareSettings settings;
-	LightSnapshot snapshot; // 種類が「座標」以外のとき、最後に描いたときの光源
+	LightSnapshot snapshot; // 種類が「座標」以外のとき、最後に描いたときの光源とカメラ
 	bool has_snapshot = false;
 	std::string json;
 };
 bool read_focus_values(FocusValues* out);
 // プレビューの上で動かせる点。Extra + n は足した光源の n 番目
 enum FocusPoint : int { PointLight = 0, PointCenter, PointOffset, PointExtra };
-bool write_focus_point(int point, double x, double y);
+// z は「3D座標」の光源だけ
+bool write_focus_point(int point, double x, double y, const double* z = nullptr);
 // 項目に値を書く。fallback は、リスト選択を名前で書けなかったときの番号
 bool write_focus_item(const wchar_t* name, const std::string& value, const std::string& fallback);
 // 今のフレームで、各レイヤーにあるオブジェクト(選択中のフレア自身を除く)
