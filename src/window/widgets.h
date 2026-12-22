@@ -31,7 +31,9 @@ struct PropertyClipboard {
 
 // 項目名と入力欄を描く。値が変わったら true
 bool draw_row(const Row& row, PropertyClipboard* clip);
-// まとまりの見出し。右クリックで、まとめてコピー・貼り付け・初期値に戻す。開いていれば true
+// まとまりの見出し。開いていれば true
+bool plain_header(const char* label, bool default_open);
+// 項目のまとまりの見出し。右クリックで、まとめてコピー・貼り付け・初期値に戻す。開いていれば true
 // gradient は色のまとまりだけ。値が変わったら changed が true
 bool section_header(const char* label, bool default_open, std::vector<Row>& rows, std::vector<ColorStop>* gradient, PropertyClipboard* clip, bool* changed);
 // 1〜4色のグラデーション。selected は選んでいる色の番号

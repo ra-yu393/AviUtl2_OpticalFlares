@@ -21,6 +21,7 @@
 
 #include "host.h"
 #include "items.h"
+#include "lights.h"
 #include "../core/log.h"
 #include "../core/names.h"
 #include "../core/version.h"
@@ -73,8 +74,8 @@ const std::wstring& default_data() {
 	return s;
 }
 
-constexpr const wchar_t* kGroups[] = { L"基本", L"仕上げ", L"色空間", L"フレア", L"診断" };
-enum { GroupBasic, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
+constexpr const wchar_t* kGroups[] = { L"基本", L"光源", L"画面外", L"仕上げ", L"色空間", L"フレア", L"診断" };
+enum { GroupBasic, GroupSource, GroupEdge, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
 
 template <int Group>
 void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
@@ -98,6 +99,45 @@ struct FlareItems {
 	FILTER_ITEM_SELECT color_mode{ item::kColorMode, 0, item::kColorModeList };
 	FILTER_ITEM_SELECT output;
 	FILTER_ITEM_BUTTON reset_basic{ L"基本::初期値に戻す", on_reset<GroupBasic> };
+
+	FILTER_ITEM_GROUP group_source{ kGroups[GroupSource] };
+	FILTER_ITEM_SELECT source{ item::kSource, 0, item::kSourceList };
+	// 種類「座標」: 1つめは「基本」の光源X・Y
+	FILTER_ITEM_SELECT extra_count{ item::kExtraCount, 0, item::kExtraCountList };
+	struct Extra { FILTER_ITEM_TRACK x, y, brightness; } extra[item::kExtraMax]{
+		{ { item::kExtraX[0], 300.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraY[0], -200.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraBrightness[0], 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 } },
+		{ { item::kExtraX[1], -300.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraY[1], 200.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraBrightness[1], 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 } },
+		{ { item::kExtraX[2], 300.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraY[2], 200.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraBrightness[2], 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 } },
+		{ { item::kExtraX[3], 0.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraY[3], -300.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraBrightness[3], 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 } },
+		{ { item::kExtraX[4], 0.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraY[4], 300.0, -8000.0, 8000.0, 0.1, nullptr, 0.25 }, { item::kExtraBrightness[4], 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 } },
+	};
+	// ほかの種類
+	FILTER_ITEM_TRACK layer{ item::kLayer, 0.0, 0.0, 1000.0, 1.0, L"自動", 0.1 };
+	FILTER_ITEM_TRACK offset_x{ item::kOffsetX, 0.0, -8000.0, 8000.0, 0.1, nullptr, 0.1 };
+	FILTER_ITEM_TRACK offset_y{ item::kOffsetY, 0.0, -8000.0, 8000.0, 0.1, nullptr, 0.1 };
+	FILTER_ITEM_TRACK delay{ item::kDelay, 0.0, -10.0, 10.0, 0.01, L"なし", 0.1 };
+	FILTER_ITEM_TRACK smooth{ item::kSmooth, 0.0, 0.0, 10.0, 0.01, L"なし", 0.2 };
+	FILTER_ITEM_TRACK object_size{ item::kObjectSize, 0.0, 0.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_CHECK object_alpha{ item::kObjectAlpha, true };
+	FILTER_ITEM_TRACK threshold{ item::kThreshold, 80.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK max_spots{ item::kMaxSpots, 8.0, 1.0, kMaxLights, 1.0 };
+	FILTER_ITEM_TRACK spacing{ item::kSpacing, 5.0, 0.0, 100.0, 0.1, L"まとめない", 0.5 };
+	FILTER_ITEM_TRACK spot_color{ item::kSpotColor, 0.0, 0.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_TRACK spot_size{ item::kSpotSize, 0.0, 0.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_TRACK outline_position{ item::kOutlinePosition, 0.0, -10000.0, 10000.0, 0.01, nullptr, 0.01 };
+	FILTER_ITEM_TRACK outline_count{ item::kOutlineCount, 1.0, 1.0, kMaxLights, 1.0 };
+	FILTER_ITEM_SELECT outline_range{ item::kOutlineRange, 0, item::kOutlineRangeList };
+	FILTER_ITEM_SELECT outline_by{ item::kOutlineBy, 0, item::kOutlineByList };
+	FILTER_ITEM_TRACK outline_threshold{ item::kOutlineThreshold, 50.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_SELECT resolution{ item::kResolution, 128, item::kResolutionList };
+	FILTER_ITEM_TRACK only{ item::kOnly, 0.0, 0.0, kMaxLights, 1.0, L"すべて" };
+	FILTER_ITEM_BUTTON reset_source{ L"光源::初期値に戻す", on_reset<GroupSource> };
+
+	FILTER_ITEM_GROUP group_edge{ kGroups[GroupEdge], false };
+	FILTER_ITEM_TRACK edge_fade{ item::kEdgeFade, 0.0, 0.0, 500.0, 0.1, L"消さない", 0.2 };
+	FILTER_ITEM_TRACK edge_weaken{ item::kEdgeWeaken, 0.0, 0.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_TRACK edge_width{ item::kEdgeWidth, 20.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_BUTTON reset_edge{ L"画面外::初期値に戻す", on_reset<GroupEdge> };
 
 	FILTER_ITEM_GROUP group_finish{ kGroups[GroupFinish] };
 	FILTER_ITEM_SELECT tonemap{ item::kToneMap, 3, item::kToneMapList };
@@ -126,13 +166,56 @@ struct FlareItems {
 	FILTER_ITEM_HIDE_RULE hide_camera{ L"診断::カメラ情報", L"診断::ログ出力", FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
 	FILTER_ITEM_HIDE_RULE hide_gpu{ L"診断::GPU時間", L"診断::ログ出力", FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
 
-	void* items[36] = {
+	// 光源の種類で使わない項目を隠す(種類の番号は LightKind)
+	FILTER_ITEM_HIDE_RULE hide_0{ item::kLightX, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 0 };
+	FILTER_ITEM_HIDE_RULE hide_1{ item::kLightY, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 0 };
+	FILTER_ITEM_HIDE_RULE hide_2{ item::kExtraCount, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 0 };
+	FILTER_ITEM_HIDE_RULE hide_3{ item::kLayer, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
+	FILTER_ITEM_HIDE_RULE hide_4{ item::kOffsetX, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
+	FILTER_ITEM_HIDE_RULE hide_5{ item::kOffsetY, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
+	FILTER_ITEM_HIDE_RULE hide_6{ item::kDelay, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 1 };
+	FILTER_ITEM_HIDE_RULE hide_7{ item::kSmooth, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 1 };
+	FILTER_ITEM_HIDE_RULE hide_8{ item::kObjectSize, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 1 };
+	FILTER_ITEM_HIDE_RULE hide_9{ item::kObjectAlpha, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 1 };
+	FILTER_ITEM_HIDE_RULE hide_10{ item::kThreshold, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 };
+	FILTER_ITEM_HIDE_RULE hide_11{ item::kMaxSpots, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 };
+	FILTER_ITEM_HIDE_RULE hide_12{ item::kSpacing, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 };
+	FILTER_ITEM_HIDE_RULE hide_13{ item::kSpotColor, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 };
+	FILTER_ITEM_HIDE_RULE hide_14{ item::kSpotSize, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 };
+	FILTER_ITEM_HIDE_RULE hide_15{ item::kOutlinePosition, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 3 };
+	FILTER_ITEM_HIDE_RULE hide_16{ item::kOutlineCount, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 3 };
+	FILTER_ITEM_HIDE_RULE hide_17{ item::kOutlineRange, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 3 };
+	FILTER_ITEM_HIDE_RULE hide_18{ item::kOutlineBy, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 3 };
+	FILTER_ITEM_HIDE_RULE hide_19{ item::kOutlineThreshold, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 3 };
+	FILTER_ITEM_HIDE_RULE hide_20{ item::kResolution, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 2 };
+	// 足した光源は、数より後ろの番号を隠す
+	struct ExtraRules { FILTER_ITEM_HIDE_RULE kind[3], count[3]; } hide_extra[item::kExtraMax]{ extra_rules(0), extra_rules(1), extra_rules(2), extra_rules(3), extra_rules(4) };
+	static ExtraRules extra_rules(int i) {
+		using Rule = FILTER_ITEM_HIDE_RULE;
+		const auto kind = [](LPCWSTR name) { return Rule{ name, item::kSource, Rule::OPERATOR::NOT_EQUAL, 0 }; };
+		const auto count = [i](LPCWSTR name) { return Rule{ name, item::kExtraCount, Rule::OPERATOR::LESS, i + 1 }; };
+		return { { kind(item::kExtraX[i]), kind(item::kExtraY[i]), kind(item::kExtraBrightness[i]) }, { count(item::kExtraX[i]), count(item::kExtraY[i]), count(item::kExtraBrightness[i]) } };
+	}
+
+	void* items[160] = { // 残りは nullptr
 		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &evolution, &evolution_speed, &color, &color_mode, &output, &reset_basic,
+		&group_source, &source, &extra_count,
+		&extra[0].x, &extra[0].y, &extra[0].brightness, &extra[1].x, &extra[1].y, &extra[1].brightness, &extra[2].x, &extra[2].y, &extra[2].brightness, &extra[3].x, &extra[3].y, &extra[3].brightness, &extra[4].x, &extra[4].y, &extra[4].brightness,
+		&layer, &offset_x, &offset_y, &delay, &smooth, &object_size, &object_alpha,
+		&threshold, &max_spots, &spacing, &spot_color, &spot_size,
+		&outline_position, &outline_count, &outline_range, &outline_by, &outline_threshold, &resolution, &only, &reset_source,
+		&group_edge, &edge_fade, &edge_weaken, &edge_width, &reset_edge,
 		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
 		&group_flare, &data, &reset_flare,
 		&group_diag, &log_enable, &log_camera, &gpu_time, &dump, &reset_diag,
 		&hide_camera, &hide_gpu,
+		&hide_0, &hide_1, &hide_2, &hide_3, &hide_4, &hide_5, &hide_6, &hide_7, &hide_8, &hide_9, &hide_10, &hide_11, &hide_12, &hide_13, &hide_14, &hide_15, &hide_16, &hide_17, &hide_18, &hide_19, &hide_20,
+		&hide_extra[0].kind[0], &hide_extra[0].kind[1], &hide_extra[0].kind[2], &hide_extra[0].count[0], &hide_extra[0].count[1], &hide_extra[0].count[2],
+		&hide_extra[1].kind[0], &hide_extra[1].kind[1], &hide_extra[1].kind[2], &hide_extra[1].count[0], &hide_extra[1].count[1], &hide_extra[1].count[2],
+		&hide_extra[2].kind[0], &hide_extra[2].kind[1], &hide_extra[2].kind[2], &hide_extra[2].count[0], &hide_extra[2].count[1], &hide_extra[2].count[2],
+		&hide_extra[3].kind[0], &hide_extra[3].kind[1], &hide_extra[3].kind[2], &hide_extra[3].count[0], &hide_extra[3].count[1], &hide_extra[3].count[2],
+		&hide_extra[4].kind[0], &hide_extra[4].kind[1], &hide_extra[4].kind[2], &hide_extra[4].count[0], &hide_extra[4].count[1], &hide_extra[4].count[2],
 		nullptr,
 	};
 };
@@ -274,6 +357,7 @@ FlareCache g_cache;
 struct RendererEntry {
 	ComPtr<ID3D11Device> device;
 	FlareRenderer renderer;
+	GridSampler sampler;
 	std::mutex mutex;
 	bool failed = false;
 };
@@ -322,24 +406,49 @@ void update_camera_info(FILTER_PROC_VIDEO* video, RenderInfo& info) {
 	}
 }
 
-// 本体のプレビュー上のアンカー。index 0=光源 1=中心
+// 本体のプレビュー上のアンカー。番号は FocusPoint と同じ(PointExtra + n は足した光源)
 template <FlareItems* Items>
 void on_anchor(ANCHOR_SECTION* anchor) {
 	// 値の番号は、選択中の区間(中間点)に合わせる ※要確認
 	int index = 0;
 	if (anchor->edit && anchor->edit->get_focus_object_section) index = std::max(0, anchor->edit->get_focus_object_section());
-	const bool light = anchor->index == 0;
-	anchor->set_filter_item_track_value(light ? &Items->light_x : &Items->center_x, index, anchor->x);
-	anchor->set_filter_item_track_value(light ? &Items->light_y : &Items->center_y, index, anchor->y);
+	FILTER_ITEM_TRACK *tx = &Items->light_x, *ty = &Items->light_y;
+	float x = anchor->x, y = anchor->y;
+	if (anchor->index == PointCenter) {
+		tx = &Items->center_x;
+		ty = &Items->center_y;
+	} else if (anchor->index == PointOffset) {
+		// 位置から「ずれ」の値に戻す
+		if (!anchor->param) return;
+		tx = &Items->offset_x;
+		ty = &Items->offset_y;
+		static_cast<const Transform2D*>(anchor->param)->inverse().apply(anchor->x, anchor->y, &x, &y);
+	} else if (anchor->index >= PointExtra && anchor->index < PointExtra + item::kExtraMax) {
+		tx = &Items->extra[anchor->index - PointExtra].x;
+		ty = &Items->extra[anchor->index - PointExtra].y;
+	}
+	anchor->set_filter_item_track_value(tx, index, x);
+	anchor->set_filter_item_track_value(ty, index, y);
 }
 
 template <FlareItems* Items>
-void set_anchors(ANCHOR_HANDLE* a) {
-	const float lx = static_cast<float>(Items->light_x.value), ly = static_cast<float>(Items->light_y.value);
+void set_anchors(ANCHOR_HANDLE* a, const LightSnapshot& lights) {
 	const float cx = static_cast<float>(Items->center_x.value), cy = static_cast<float>(Items->center_y.value);
-	a->set_anchor_move_point(0, lx, ly, 0.0f, 0, on_anchor<Items>);
-	a->set_anchor_move_point(1, cx, cy, 0.0f, ANCHOR_HANDLE::FLAG_SMALL_POINT, on_anchor<Items>);
-	a->set_anchor_line_color(lx, ly, 0.0f, cx * 2 - lx, cy * 2 - ly, 0.0f, 0, PIXEL_RGBA::FROM_CODE(0xffcc66)); // 光軸
+	a->set_anchor_move_point(PointCenter, cx, cy, 0.0f, ANCHOR_HANDLE::FLAG_SMALL_POINT, on_anchor<Items>);
+	const auto axis = [&](float x, float y) { a->set_anchor_line_color(x, y, 0.0f, cx * 2 - x, cy * 2 - y, 0.0f, 0, PIXEL_RGBA::FROM_CODE(0xffcc66)); };
+	if (Items->source.value == static_cast<int>(LightKind::Point)) {
+		const float lx = static_cast<float>(Items->light_x.value), ly = static_cast<float>(Items->light_y.value);
+		a->set_anchor_move_point(PointLight, lx, ly, 0.0f, 0, on_anchor<Items>);
+		const int n = std::clamp(Items->extra_count.value, 0, item::kExtraMax);
+		for (int i = 0; i < n; i++) a->set_anchor_move_point(PointExtra + i, static_cast<float>(Items->extra[i].x.value), static_cast<float>(Items->extra[i].y.value), 0.0f, 0, on_anchor<Items>);
+		axis(lx, ly);
+	} else if (lights.has_offset) {
+		float x, y;
+		lights.offset.apply(static_cast<float>(Items->offset_x.value), static_cast<float>(Items->offset_y.value), &x, &y);
+		Transform2D param = lights.offset;
+		if (a->set_anchor_move_point_param) a->set_anchor_move_point_param(PointOffset, x, y, 0.0f, 0, &param, sizeof(param), on_anchor<Items>);
+		axis(x, y);
+	}
 }
 
 FlareSettings settings_from(const FlareItems& it) {
@@ -362,6 +471,25 @@ FlareSettings settings_from(const FlareItems& it) {
 	s.finish.dither = it.dither.value;
 	s.finish.input_space = static_cast<InputSpace>(it.input_space.value);
 	s.finish.work_space = static_cast<WorkSpace>(it.work_space.value);
+
+	const auto ratio = [](const FILTER_ITEM_TRACK& t) { return static_cast<float>(t.value / 100.0); };
+	LightOptions& o = s.source;
+	o.kind = static_cast<LightKind>(it.source.value);
+	o.only = static_cast<int>(it.only.value);
+	o.extra_count = it.extra_count.value;
+	for (int i = 0; i < item::kExtraMax; i++) o.extra[i] = { it.extra[i].x.value, it.extra[i].y.value, it.extra[i].brightness.value };
+	o.layer = static_cast<int>(it.layer.value);
+	o.offset_x = it.offset_x.value;
+	o.offset_y = it.offset_y.value;
+	o.delay = it.delay.value;
+	o.smooth = it.smooth.value;
+	o.object_size = it.object_size.value;
+	o.object_alpha = it.object_alpha.value;
+	o.spots = { ratio(it.threshold), static_cast<int>(it.max_spots.value), ratio(it.spacing), ratio(it.spot_color), ratio(it.spot_size) };
+	o.outline_alpha = it.outline_by.value == 0;
+	o.outline = { ratio(it.outline_threshold), !o.outline_alpha, ratio(it.outline_position), static_cast<int>(it.outline_count.value), it.outline_range.value == 1 };
+	o.resolution = std::clamp(it.resolution.value, 16, 512);
+	o.edge = { ratio(it.edge_fade), ratio(it.edge_weaken), ratio(it.edge_width) };
 	return s;
 }
 
@@ -407,12 +535,11 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	settings.time = video->object->time;
 	const FlarePtr flare = g_cache.get(it.data.value);
 	capture_background(video, tex, is_object);
-	const FrameParams frame = make_frame(settings, w, h, w, h, 1.0f);
-
 	const bool diag = it.log_enable.value;
 	const bool measure = diag && it.gpu_time.value;
 	const wchar_t* path = L"";
 	size_t instances = 0;
+	LightSnapshot lights;
 	{
 		std::lock_guard<std::mutex> lock(entry->mutex);
 		ComPtr<ID3D11DeviceContext> ctx;
@@ -420,6 +547,9 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		StateGuard guard(ctx.Get());
 		FlareRenderer& r = entry->renderer;
 		if (measure) r.timer().begin(ctx.Get());
+		lights = resolve_lights(video, ctx.Get(), entry->sampler, settings, is_object ? nullptr : tex, w, h);
+		settings.lights = lights.lights;
+		const FrameParams frame = make_frame(settings, w, h, w, h, 1.0f);
 		r.render(ctx.Get(), tex, *flare, frame, settings.finish, media_source(), &path); // 失敗しても後ろの処理は止めない
 		if (measure) {
 			r.timer().end(ctx.Get());
@@ -438,7 +568,8 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		if (diag && it.log_camera.value) update_camera_info(video, info);
 		if (measure && ++info.frames % 60 == 0) FINFO(L"GPU時間(平均): %.3f ms (%dx%d 四角形 %zu個)", g_last_gpu_ms.load(), w, h, instances);
 	}
-	if (video->anchor) set_anchors<Items>(video->anchor);
+	if (settings.source.kind != LightKind::Point) remember_lights(video, lights);
+	if (video->anchor) set_anchors<Items>(video->anchor, lights);
 	return true;
 }
 
@@ -471,6 +602,13 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 	f.light[1] = cy + static_cast<float>(s.light_y) * zoom;
 	f.center[0] = cx + static_cast<float>(s.center_x) * zoom;
 	f.center[1] = cy + static_cast<float>(s.center_y) * zoom;
+	if (s.lights) {
+		f.lights = s.lights;
+		for (LightSource& l : *f.lights) {
+			l.x = cx + l.x * zoom;
+			l.y = cy + l.y * zoom;
+		}
+	}
 	f.unit = static_cast<float>(std::min(width, height)) * zoom;
 	f.brightness = static_cast<float>(s.brightness / 100.0);
 	f.scale = static_cast<float>(s.scale / 100.0);

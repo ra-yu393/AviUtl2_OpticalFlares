@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,25 @@ void release_filters();
 // フィルタ側で最後に測ったGPU時間(ミリ秒、無ければ負)
 double filter_gpu_ms();
 
+// 光源の決め方。値は items.h の kSourceList と同じ
+enum class LightKind : int { Point = 0, Object, Spots, Outline };
+struct LightOptions {
+	LightKind kind = LightKind::Point;
+	int only = 0;            // 1 から数えた番号の光源だけを描く。0 ならすべて
+	int extra_count = 0;     // 座標のときに足す光源
+	struct Extra { double x = 0, y = 0, brightness = 100; } extra[5];
+	int layer = 0;           // 1 から数えたレイヤー。0 なら自動
+	double offset_x = 0, offset_y = 0;
+	double delay = 0, smooth = 0; // 秒
+	double object_size = 0;  // 0〜100
+	bool object_alpha = true;
+	SpotParams spots;
+	bool outline_alpha = true;
+	OutlineParams outline;
+	int resolution = 128;
+	EdgeParams edge;
+};
+
 // オブジェクトの項目の値(位置はシーンのピクセル、中心からのずれ)
 struct FlareSettings {
 	double light_x = -300, light_y = -200;
@@ -70,7 +90,11 @@ struct FlareSettings {
 	double evolution = 0, evolution_speed = 0; // 100 で模様が1回入れ替わる。速さは1秒あたり
 	double time = 0;                           // オブジェクトの先頭からの秒
 	FinishParams finish;
+	LightOptions source;
+	std::optional<std::vector<LightSource>> lights; // 決まった光源(中心からのずれ)。無ければ light_x, light_y の1つ
 };
+// 種類が「座標」のときの光源を決めて settings.lights に入れる
+void place_points(FlareSettings* settings, int width, int height);
 // width x height の画像に描くときの値。zoom は縮小プレビュー用の倍率
 FrameParams make_frame(const FlareSettings& s, int width, int height, int out_width, int out_height, float zoom);
 
@@ -90,6 +114,15 @@ ApplyResult apply_to_focus(const std::string& json, int64_t object);
 bool read_text_file(const wchar_t* path, std::string* out);
 bool write_text_file(const wchar_t* path, const std::string& text);
 
+//--- 自動で決まった光源(描画のたびに更新する) ---
+struct LightSnapshot {
+	int width = 0, height = 0;
+	std::vector<LightSource> lights;
+	Transform2D offset;      // 「ずれ」の値から位置への変換(1つめの光源)
+	bool has_offset = false;
+	bool found = true;       // 対象のオブジェクトや画像があったか
+};
+
 // 選択中のオブジェクトのフレアの値
 struct FocusValues {
 	bool valid = false;
@@ -98,10 +131,23 @@ struct FocusValues {
 	int64_t object = 0;     // オブジェクトID
 	int scene_w = 1920, scene_h = 1080;
 	FlareSettings settings;
+	LightSnapshot snapshot; // 種類が「座標」以外のとき、最後に描いたときの光源
+	bool has_snapshot = false;
 	std::string json;
 };
 bool read_focus_values(FocusValues* out);
-// 光源の位置(center なら光軸の中心)を書く
-bool write_focus_point(bool center, double x, double y);
+// プレビューの上で動かせる点。Extra + n は足した光源の n 番目
+enum FocusPoint : int { PointLight = 0, PointCenter, PointOffset, PointExtra };
+bool write_focus_point(int point, double x, double y);
+// 項目に値を書く。fallback は、リスト選択を名前で書けなかったときの番号
+bool write_focus_item(const wchar_t* name, const std::string& value, const std::string& fallback);
+// 今のフレームで、各レイヤーにあるオブジェクト(選択中のフレア自身を除く)
+struct LayerEntry { int layer = 0; std::string name; };
+std::vector<LayerEntry> list_layers();
+
+// 最後に描いたときの光源。まだ描いていなければ false
+bool last_lights(int64_t object, LightSnapshot* out);
+// 光源が変わったら notify に message を送る(wParam は 0)。描画のスレッドから呼ばれる
+void watch_lights(HWND notify, UINT message);
 
 } // namespace flare::host

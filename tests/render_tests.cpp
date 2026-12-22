@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "flare/presets.h"
 #include "gpu/flare_renderer.h"
+#include "gpu/grid_sampler.h"
 #include "gpu/state_guard.h"
 
 #include <algorithm>
@@ -205,6 +206,64 @@ void test_aspect() {
 		std::printf("  正方形との差 %dx%d: %.4f\n", w, h, diff);
 		CHECK(diff < 0.03f);
 	}
+}
+
+// 画像の明るい部分と形を、GPU で縮めて見つける
+void test_grid() {
+	GridSampler sampler;
+	const int w = 640, h = 360;
+	auto t = texture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind);
+	std::vector<uint8_t> px(static_cast<size_t>(w * h) * 4);
+	const auto box = [&](int x0, int y0, int x1, int y1, std::array<int, 4> c) {
+		for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) for (size_t k = 0; k < 4; k++) px[static_cast<size_t>(y * w + x) * 4 + k] = static_cast<uint8_t>(c[k]);
+	};
+	box(0, 0, w, h, { 60, 60, 60, 0 });
+	box(100, 80, 140, 120, { 255, 255, 255, 255 });
+	box(500, 300, 502, 302, { 40, 40, 255, 0 }); // 升目より小さい、青い点
+	ctx->UpdateSubresource(t.Get(), 0, nullptr, px.data(), static_cast<UINT>(w * 4), 0);
+	SampleGrid grid;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), 90, false, &grid) && grid.w == 160 && grid.h == 90);
+	SpotParams sp;
+	sp.threshold = 0.6f;
+	sp.use_color = 1;
+	auto v = find_spots(grid, sp);
+	CHECK(v.size() == 2);
+	if (v.size() == 2) {
+		std::printf("  見つけた光: %.1f,%.1f / %.1f,%.1f\n", v[0].x * w, v[0].y * h, v[1].x * w, v[1].y * h);
+		CHECK(std::fabs(v[0].x * w - 120) < 1 && std::fabs(v[0].y * h - 100) < 1);
+		CHECK(std::fabs(v[1].x * w - 501) < 3 && std::fabs(v[1].y * h - 301) < 3 && v[1].tint[2] > 0.999f && v[1].tint[0] < 0.4f);
+	}
+	CHECK(sampler.sample(ctx.Get(), t.Get(), 180, true, &grid) && grid.h == 180);
+	OutlineParams op;
+	op.count = 8;
+	for (const LightSource& l : along_outline(grid, op)) { // 40x40 の四角の縁(角は少し丸くなる)
+		const float dx = std::fabs(l.x * w - 120), dy = std::fabs(l.y * h - 100);
+		CHECK(std::fabs(std::max(dx, dy) - 20) < 1.5f);
+	}
+	// 半端な大きさと、ほかの形式
+	auto f = texture(333, 77, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
+	CHECK(sampler.sample(ctx.Get(), f.Get(), 128, false, &grid) && grid.w == 333 && grid.h == 77 && find_spots(grid, sp).empty());
+}
+
+// 光源が2つなら、1つずつ描いて足したものと同じ
+void test_two_lights() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	const FlareDef d = preset(0);
+	FrameParams f = frame_for(320, 180);
+	const auto with = [&](std::vector<std::pair<float, float>> at) {
+		f.lights = std::vector<LightSource>();
+		for (const auto& [x, y] : at) { LightSource l; l.x = x; l.y = y; f.lights->push_back(l); }
+		return draw(320, 180, d, f, fin);
+	};
+	const Image a = with({ { 80, 60 } }), b = with({ { 230, 100 } }), both = with({ { 80, 60 }, { 230, 100 } });
+	float diff = 0;
+	for (size_t i = 0; i < both.px.size(); i++) if (i % 4 != 3) diff = std::max(diff, std::fabs(both.px[i] - std::min(a.px[i] + b.px[i], both.px[i] > 0.9f ? both.px[i] : 9.0f)) * (a.px[i] < 0.003f || b.px[i] < 0.003f ? 1.0f : 0.0f));
+	std::printf("  光源2つと、1つずつの差: %.4f\n", diff);
+	CHECK(diff < 0.06f && both.at(80, 60)[0] > 0.9f && both.at(230, 100)[0] > 0.9f);
+	f.lights->clear();
+	CHECK(draw(320, 180, d, f, fin).at(160, 90)[0] == 0);
 }
 
 // ブルームは中心がずれず、強さ0なら結果が変わらない。奇数の大きさでも同じ
@@ -467,6 +526,8 @@ int main(int argc, char** argv) {
 	test_alpha();
 	test_resolution();
 	test_aspect();
+	test_grid();
+	test_two_lights();
 	test_bloom();
 	test_paths();
 	test_spaces();

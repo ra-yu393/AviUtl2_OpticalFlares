@@ -166,13 +166,18 @@ bool draw_row(const Row& row, PropertyClipboard* clip) {
 	return changed;
 }
 
-bool section_header(const char* label, bool default_open, std::vector<Row>& rows, std::vector<ColorStop>* gradient, PropertyClipboard* clip, bool* changed) {
+bool plain_header(const char* label, bool default_open) {
 	// 見出しは、選択の色(アクセント)と紛れないように地の色だけで描く
 	ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_Button));
 	ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
 	ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
 	const bool open = ImGui::CollapsingHeader(label, default_open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
 	ImGui::PopStyleColor(3);
+	return open;
+}
+
+bool section_header(const char* label, bool default_open, std::vector<Row>& rows, std::vector<ColorStop>* gradient, PropertyClipboard* clip, bool* changed) {
+	const bool open = plain_header(label, default_open);
 	if (ImGui::BeginPopupContextItem()) {
 		if (ImGui::MenuItem("まとめてコピー")) {
 			clip->section = label;

@@ -239,6 +239,7 @@ bool create_and_register(HOST_APP_TABLE* host, HINSTANCE inst) {
 		return false;
 	}
 	log_set_window(g.hwnd, WM_APP_LOG);
+	host::watch_lights(g.hwnd, WM_APP_EVENT);
 	host->register_window_client(FLARE_WINDOW_NAME, g.hwnd);
 	for (EVENT_TYPE type : { EVENT_TYPE::CHANGE_FOCUS_OBJECT, EVENT_TYPE::CHANGE_EDIT_FRAME, EVENT_TYPE::CHANGE_EDIT_SCENE }) {
 		host->register_event_listener(type, nullptr, on_position_event);
@@ -250,6 +251,7 @@ bool create_and_register(HOST_APP_TABLE* host, HINSTANCE inst) {
 
 void destroy() {
 	log_set_window(nullptr, 0);
+	host::watch_lights(nullptr, 0);
 	const HWND hwnd = g.hwnd;
 	g.ready = false;
 	g.hwnd = nullptr;

@@ -91,7 +91,31 @@ struct ViewCB {
 };
 static_assert(sizeof(PostCB) == 176, "shaders.h の PostCB と合わせる");
 
-ComPtr<ID3DBlob> compile(const char* source, size_t length, const char* entry, const char* target, const D3D_SHADER_MACRO* defines = nullptr) {
+bool is_unorm8(DXGI_FORMAT f) {
+	switch (f) {
+	case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+	case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+	case DXGI_FORMAT_B8G8R8X8_UNORM:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// UAV の宣言型を unorm にするフォーマットか
+bool is_unorm(DXGI_FORMAT f) {
+	switch (f) {
+	case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_R16G16B16A16_UNORM:
+	case DXGI_FORMAT_R10G10B10A2_UNORM:
+		return true;
+	default:
+		return false;
+	}
+}
+
+} // namespace
+
+ComPtr<ID3DBlob> compile_shader(const char* source, size_t length, const char* entry, const char* target, const D3D_SHADER_MACRO* defines) {
 	// 1つのプロセスの中では1回だけコンパイルする(本体・窓・サムネイルで同じものを使う)
 	static std::mutex mutex;
 	static std::map<std::string, ComPtr<ID3DBlob>> cache;
@@ -123,30 +147,6 @@ DXGI_FORMAT view_format(DXGI_FORMAT f) {
 	default: return f;
 	}
 }
-
-bool is_unorm8(DXGI_FORMAT f) {
-	switch (f) {
-	case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-	case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-	case DXGI_FORMAT_B8G8R8X8_UNORM:
-		return true;
-	default:
-		return false;
-	}
-}
-
-// UAV の宣言型を unorm にするフォーマットか
-bool is_unorm(DXGI_FORMAT f) {
-	switch (f) {
-	case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_R16G16B16A16_UNORM:
-	case DXGI_FORMAT_R10G10B10A2_UNORM:
-		return true;
-	default:
-		return false;
-	}
-}
-
-} // namespace
 
 const wchar_t* dxgi_format_name(DXGI_FORMAT format) {
 	switch (format) {
@@ -190,16 +190,16 @@ bool FlareRenderer::init(ID3D11Device* device) {
 	const D3D_SHADER_MACRO unorm[] = { { "OUT_TYPE", "unorm float4" }, { nullptr, nullptr } };
 #endif
 	auto vs = [&](const char* src, size_t n, const char* entry, ComPtr<ID3D11VertexShader>& out) {
-		auto code = compile(src, n, entry, "vs_5_0");
+		auto code = compile_shader(src, n, entry, "vs_5_0");
 		if (code && FAILED(device_->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out))) code.Reset();
 		return code;
 	};
 	auto ps = [&](const char* src, size_t n, const char* entry, ComPtr<ID3D11PixelShader>& out, const D3D_SHADER_MACRO* defines = nullptr) {
-		auto code = compile(src, n, entry, "ps_5_0", defines);
+		auto code = compile_shader(src, n, entry, "ps_5_0", defines);
 		return code && SUCCEEDED(device_->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out));
 	};
 	auto cs = [&](const char* entry, ComPtr<ID3D11ComputeShader>& out, const D3D_SHADER_MACRO* defines = nullptr) {
-		auto code = compile(po, po_n, entry, "cs_5_0", defines);
+		auto code = compile_shader(po, po_n, entry, "cs_5_0", defines);
 		return code && SUCCEEDED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out));
 	};
 	const ULONGLONG compile_start = GetTickCount64();

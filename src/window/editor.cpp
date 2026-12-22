@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "../host/items.h"
 #include "dialogs.h"
 #include "theme.h"
 #include "../core/log.h"
@@ -82,7 +83,7 @@ void Editor::add_log(const std::wstring& line) {
 //---------------------------------------------------------------------
 bool Editor::sync(bool frame_changed) {
 	if (!host::g_edit) return true;
-	if (!dirty_.empty() || drag_point_ || dragging_rows_ || ImGui::IsAnyItemActive()) return false;
+	if (!dirty_.empty() || drag_point_ >= 0 || dragging_rows_ || ImGui::IsAnyItemActive()) return false;
 	host::FocusValues v;
 	if (!host::read_focus_values(&v)) {
 		if (linked_) documents_[focus_.object] = doc_;
@@ -143,10 +144,28 @@ void Editor::retry() {
 	if (pending_write_) write_back(true);
 }
 
-void Editor::set_point(bool center, double x, double y, bool done) {
-	(center ? focus_.settings.center_x : focus_.settings.light_x) = x;
-	(center ? focus_.settings.center_y : focus_.settings.light_y) = y;
-	if (done && linked_) defer([center, x, y] { host::write_focus_point(center, x, y); });
+void Editor::set_point(int point, double x, double y, bool done) {
+	host::FlareSettings& s = focus_.settings;
+	if (point == host::PointCenter) {
+		s.center_x = x;
+		s.center_y = y;
+	} else if (point == host::PointOffset) {
+		// 画面の位置から「ずれ」の値に戻す。本体が描き直すまでは、出ている光源を同じだけずらしておく
+		float ox, oy, nx, ny;
+		focus_.snapshot.offset.apply(static_cast<float>(s.source.offset_x), static_cast<float>(s.source.offset_y), &ox, &oy);
+		focus_.snapshot.offset.inverse().apply(static_cast<float>(x), static_cast<float>(y), &nx, &ny);
+		if (s.lights) for (LightSource& l : *s.lights) { l.x += static_cast<float>(x) - ox; l.y += static_cast<float>(y) - oy; }
+		s.source.offset_x = x = nx;
+		s.source.offset_y = y = ny;
+	} else if (point >= host::PointExtra) {
+		s.source.extra[point - host::PointExtra].x = x;
+		s.source.extra[point - host::PointExtra].y = y;
+	} else {
+		s.light_x = x;
+		s.light_y = y;
+	}
+	if (s.source.kind == host::LightKind::Point) host::place_points(&s, focus_.scene_w, focus_.scene_h);
+	if (done && linked_) defer([point, x, y] { host::write_focus_point(point, x, y); });
 }
 
 void Editor::refresh_background() {
@@ -575,23 +594,56 @@ void Editor::preview_panel() {
 	const auto to_screen = [&](double x, double y) { return ImVec2((a.x + b.x) * 0.5f + static_cast<float>(x) * z, (a.y + b.y) * 0.5f + static_cast<float>(y) * z); };
 	const ImVec2 mouse = ImGui::GetIO().MousePos;
 	const auto distance = [&](ImVec2 p) { return std::hypot(mouse.x - p.x, mouse.y - p.y); };
-	const ImVec2 light = to_screen(s.light_x, s.light_y), center = to_screen(s.center_x, s.center_y);
-	if (ImGui::IsItemActivated()) drag_point_ = distance(center) < g_theme.handle * 1.8f && distance(center) < distance(light) ? 2 : 1;
-	if (drag_point_) {
+	// 動かせる点。先頭がおもな光源で、何も無い所を押したときはこれを動かす
+	struct Handle { int point; ImVec2 at; };
+	std::vector<Handle> handles;
+	const ImVec2 center = to_screen(s.center_x, s.center_y);
+	if (s.source.kind == host::LightKind::Point) {
+		handles.push_back({ host::PointLight, to_screen(s.light_x, s.light_y) });
+		for (int i = 0; i < s.source.extra_count; i++) handles.push_back({ host::PointExtra + i, to_screen(s.source.extra[i].x, s.source.extra[i].y) });
+	} else if (focus_.has_snapshot && focus_.snapshot.has_offset) {
+		float x, y;
+		focus_.snapshot.offset.apply(static_cast<float>(s.source.offset_x), static_cast<float>(s.source.offset_y), &x, &y);
+		handles.push_back({ host::PointOffset, to_screen(x, y) });
+	}
+	const bool has_light = !handles.empty();
+	handles.push_back({ host::PointCenter, center });
+	const ImVec2 light = handles[0].at;
+	if (ImGui::IsItemActivated()) {
+		drag_point_ = has_light ? handles[0].point : -1;
+		float best = g_theme.handle * 1.8f;
+		for (const Handle& p : handles) if (distance(p.at) < best) { best = distance(p.at); drag_point_ = p.point; }
+	}
+	if (drag_point_ >= 0) {
 		const bool down = ImGui::IsItemActive();
-		set_point(drag_point_ == 2, (mouse.x - (a.x + b.x) * 0.5) / z, (mouse.y - (a.y + b.y) * 0.5) / z, !down);
-		if (!down) drag_point_ = 0;
+		set_point(drag_point_, (mouse.x - (a.x + b.x) * 0.5) / z, (mouse.y - (a.y + b.y) * 0.5) / z, !down);
+		if (!down) drag_point_ = -1;
 	}
 	// 光軸とつまみ。マウスを載せているときだけ出して、見た目の確認のじゃまをしない
-	if (ImGui::IsItemHovered() || drag_point_) {
+	if (ImGui::IsItemHovered() || drag_point_ >= 0) {
 		dl->PushClipRect(a, b, true);
-		dl->AddLine(light, { center.x * 2 - light.x, center.y * 2 - light.y }, color32(g_theme.accent, 0.45f));
-		dl->AddCircle(light, g_theme.handle, IM_COL32_BLACK, 0, 4);
-		dl->AddCircle(light, g_theme.handle, color32(g_theme.accent), 0, 2);
+		const auto axis = [&](ImVec2 p, float alpha) { dl->AddLine(p, { center.x * 2 - p.x, center.y * 2 - p.y }, color32(g_theme.accent, alpha)); };
+		// 自動で決まった光源は、位置だけを小さく示す
+		if (s.source.kind != host::LightKind::Point && s.lights) for (const LightSource& l : *s.lights) {
+			const ImVec2 p = to_screen(l.x, l.y);
+			axis(p, 0.2f);
+			dl->AddCircle(p, g_theme.handle * 0.4f, color32(g_theme.accent, 0.9f), 0, 1.5f);
+		}
+		for (const Handle& p : handles) {
+			if (p.point == host::PointCenter) continue;
+			axis(p.at, p.point == handles[0].point ? 0.45f : 0.25f);
+			dl->AddCircle(p.at, g_theme.handle, IM_COL32_BLACK, 0, 4);
+			dl->AddCircle(p.at, g_theme.handle, color32(g_theme.accent), 0, 2);
+			if (p.point >= host::PointExtra) {
+				const std::string number = std::to_string(p.point - host::PointExtra + 2);
+				const ImVec2 size = ImGui::CalcTextSize(number.c_str());
+				dl->AddText({ p.at.x - size.x * 0.5f, p.at.y - g_theme.handle - size.y }, color32(g_theme.accent), number.c_str());
+			}
+		}
 		dl->AddCircleFilled(center, g_theme.handle * 0.55f, IM_COL32(0, 0, 0, 160));
 		dl->AddCircle(center, g_theme.handle * 0.55f, color32(g_theme.text), 0, 1.5f);
-		if (const Element* e = doc_.current_element()) {
-			// 選んでいる要素の、光軸上の位置
+		if (const Element* e = has_light ? doc_.current_element() : nullptr) {
+			// 選んでいる要素の、光軸上の位置(おもな光源のもの)
 			const float unit = static_cast<float>(std::min(view.scene_w, view.scene_h)) * z;
 			const ImVec2 p(light.x + (center.x - light.x) * e->position * e->move[0] + e->offset[0] * unit, light.y + (center.y - light.y) * e->position * e->move[1] + e->offset[1] * unit);
 			const float r = g_theme.handle * 0.8f;
@@ -929,6 +981,7 @@ void Editor::global_properties() {
 	ImGui::SetNextItemWidth(-1);
 	if (ImGui::InputTextWithHint("##name", "フレアの名前", name, sizeof(name))) { def.name = name; changed("名前の変更"); }
 
+	if (linked_) source_properties();
 	const Global base;
 	const auto rows_of = [&](std::initializer_list<float Global::*> fields) {
 		std::vector<Row> rows;
@@ -957,8 +1010,76 @@ void Editor::global_properties() {
 	ImGui::PopID();
 	ImGui::Spacing();
 	ImGui::PushStyleColor(ImGuiCol_Text, color(g_theme.text_dim));
-	ImGui::TextWrapped("光源の位置・明るさ・大きさ・色・進行など、時間で動かす値は AviUtl2 の設定項目にあります。");
+	ImGui::TextWrapped("光源の位置・明るさ・大きさ・色・進行など、時間で動かす値と、光源の細かい設定は、AviUtl2 の設定項目にあります。");
 	ImGui::PopStyleColor();
+}
+
+// 光源の決め方。フレアのデータではなく、オブジェクトの設定項目に書く
+void Editor::source_properties() {
+	using host::LightKind;
+	namespace item = host::item;
+	if (!plain_header("光源", true)) return;
+	host::LightOptions& o = focus_.settings.source;
+	ImGui::PushID("source");
+	const auto line = [&](const char* label) {
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted(label);
+		ImGui::SameLine(ImGui::GetContentRegionAvail().x * g_theme.label_ratio);
+		ImGui::SetNextItemWidth(-1);
+	};
+	const auto select = [&](const char* label, const wchar_t* name, const FILTER_ITEM_SELECT::ITEM* list, int now) {
+		line(label);
+		std::string shown;
+		for (const auto* i = list; i->name; i++) if (i->value == now) shown = wide_to_utf8(i->name);
+		if (!ImGui::BeginCombo((std::string("##") + label).c_str(), shown.c_str())) return now;
+		int picked = now;
+		for (const auto* i = list; i->name; i++) {
+			const std::string text = wide_to_utf8(i->name);
+			if (ImGui::Selectable(text.c_str(), i->value == now) && i->value != now) {
+				picked = i->value;
+				defer([name, text, value = std::to_string(i->value)] { host::write_focus_item(name, text, value); });
+			}
+		}
+		ImGui::EndCombo();
+		return picked;
+	};
+	const LightKind before = o.kind;
+	o.kind = static_cast<LightKind>(select("種類", item::kSource, item::kSourceList, static_cast<int>(o.kind)));
+	if (o.kind != before) {
+		focus_.has_snapshot = false; // 本体が描き直すまで、前の種類の光源を出しておく
+		focus_.snapshot = host::LightSnapshot{};
+	}
+	if (o.kind == LightKind::Point) {
+		o.extra_count = select("追加の数", item::kExtraCount, item::kExtraCountList, o.extra_count);
+	} else {
+		line("対象");
+		const auto label_of = [](const host::LayerEntry& e) { return "レイヤー" + std::to_string(e.layer + 1) + (e.name.empty() ? "" : ": " + e.name); };
+		const char* automatic = o.kind == LightKind::Object || (o.kind == LightKind::Outline && focus_.is_object) ? "自動(すぐ上のオブジェクト)" : focus_.is_object ? "自動(下の絵の全体)" : "自動(掛けている画像)";
+		std::string shown = o.layer > 0 ? "レイヤー" + std::to_string(o.layer) : automatic;
+		for (const host::LayerEntry& e : layers_) if (e.layer + 1 == o.layer) shown = label_of(e);
+		if (ImGui::BeginCombo("##target", shown.c_str())) {
+			if (ImGui::IsWindowAppearing()) defer([this] { layers_ = host::list_layers(); });
+			const auto pick = [&](int layer) {
+				o.layer = layer;
+				defer([layer] { host::write_focus_item(item::kLayer, std::to_string(layer) + ".00", ""); });
+			};
+			if (ImGui::Selectable(automatic, o.layer == 0)) pick(0);
+			for (const host::LayerEntry& e : layers_) if (ImGui::Selectable(label_of(e).c_str(), e.layer + 1 == o.layer)) pick(e.layer + 1);
+			ImGui::EndCombo();
+		}
+		std::string state;
+		if (focus_.has_snapshot) {
+			const size_t n = focus_.snapshot.lights.size();
+			state = !focus_.snapshot.found ? "対象がこのフレームにありません" : n ? "光源 " + std::to_string(n) + "個" : o.kind == LightKind::Spots ? "明るい部分が見つかりません。「しきい値」を下げてください" : "光源がありません";
+		} else {
+			state = "本体の画面に描かれると、ここに反映されます";
+		}
+		ImGui::PushStyleColor(ImGuiCol_Text, color(g_theme.text_dim));
+		ImGui::TextWrapped("%s", state.c_str());
+		ImGui::PopStyleColor();
+	}
+	ImGui::PopID();
+	ImGui::Spacing();
 }
 
 void Editor::element_properties(Element& e) {
