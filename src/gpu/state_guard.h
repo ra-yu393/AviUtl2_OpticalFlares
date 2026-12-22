@@ -15,7 +15,7 @@ public:
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
-	static constexpr UINT kSrv = 2;
+	static constexpr UINT kSrv = 3;
 	ID3D11DeviceContext* ctx_;
 	// IA
 	ComPtr<ID3D11InputLayout> input_layout_;
@@ -57,6 +57,7 @@ private:
 	ComPtr<ID3D11Buffer> cs_cb_;
 	ComPtr<ID3D11ShaderResourceView> cs_srv_[kSrv];
 	ComPtr<ID3D11UnorderedAccessView> cs_uav_;
+	ComPtr<ID3D11SamplerState> cs_sampler_;
 };
 
 } // namespace flare
