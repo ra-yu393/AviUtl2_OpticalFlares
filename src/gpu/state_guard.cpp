@@ -41,6 +41,7 @@ StateGuard::StateGuard(ID3D11DeviceContext* ctx) : ctx_(ctx) {
 	ctx_->CSGetShaderResources(0, kSrv, cs_srv);
 	for (UINT i = 0; i < kSrv; i++) cs_srv_[i].Attach(cs_srv[i]);
 	ctx_->CSGetUnorderedAccessViews(0, 1, &cs_uav_);
+	ctx_->CSGetSamplers(0, 1, &cs_sampler_);
 }
 
 StateGuard::~StateGuard() {
@@ -92,6 +93,8 @@ StateGuard::~StateGuard() {
 	ctx_->CSSetShaderResources(0, kSrv, cs_srv);
 	ID3D11UnorderedAccessView* cs_uav = cs_uav_.Get();
 	ctx_->CSSetUnorderedAccessViews(0, 1, &cs_uav, nullptr);
+	ID3D11SamplerState* cs_sampler = cs_sampler_.Get();
+	ctx_->CSSetSamplers(0, 1, &cs_sampler);
 }
 
 } // namespace flare

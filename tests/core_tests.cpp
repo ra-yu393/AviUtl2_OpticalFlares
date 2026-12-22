@@ -1,0 +1,177 @@
+// データ構造・JSON・色・四角形の一覧の試験(GPU も Windows も使わない)
+#include "check.h"
+#include "flare/color.h"
+#include "flare/json.h"
+#include "flare/layout.h"
+#include "flare/model.h"
+#include "flare/presets.h"
+
+#include <string>
+
+using namespace flare;
+
+static void test_json() {
+	json::Value v;
+	std::string err;
+	CHECK(json::parse(R"({"a":[1,-2.5e2,true,null,"x\n\"\\\u3042\ud83c\udf1f"],"b":{}})", &v, &err));
+	CHECK(v.find("a") && v.find("a")->items().size() == 5);
+	CHECK_NEAR(v.find("a")->items()[1].number(), -250, 0);
+	CHECK(v.find("a")->items()[4].string() == "x\n\"\\あ🌟");
+	json::Value again;
+	CHECK(json::parse(v.dump(), &again, &err));
+	CHECK(again.dump() == v.dump());
+	CHECK(v.dump().find('\n') == std::string::npos);
+	CHECK(json::parse("\xEF\xBB\xBF{}", &v, &err));
+	for (const char* bad : { "", "{", "[1,]", "{\"a\"}", "{\"a\":1,}", "tru", "1 2", "\"abc", "\"\\u12\"", "nan", "01x", "[1e999]", "\"\\ud800\"" }) {
+		err.clear();
+		const bool ok = json::parse(bad, &v, &err);
+		if (ok) std::printf("  通った入力: %s -> %s\n", bad, v.dump().c_str());
+		CHECK(!ok && !err.empty());
+	}
+	CHECK(!json::parse(std::string(100000, '['), &v, &err)); // 深すぎても落ちない
+}
+
+static void test_model() {
+	FlareDef def;
+	LoadReport r = load_flare(R"({"schema":1,"name":"t","elements":[{"type":"glint","size":2,"params":{"count":5.4}}]})", &def);
+	CHECK(r.ok && r.skipped == 0 && r.fixed == 0);
+	CHECK(def.elements.size() == 1);
+	CHECK(def.elements[0].params[glint::Count] == 5);
+	CHECK_NEAR(def.elements[0].params[glint::Falloff], type_desc(ElementType::Glint).params[glint::Falloff].def, 0);
+
+	// 知らない項目は飛ばして数え、範囲外は直して数える
+	r = load_flare(R"({"schema":9,"future":1,"elements":[
+		{"type":"hologram"},
+		{"type":"glow","shader":"x","brightness":-5,"size":"big","blend":"multiply","params":{"core":99,"swirl":1}}]})", &def);
+	CHECK(r.ok);
+	CHECK(r.skipped == 5); // future, hologram, shader, multiply, swirl
+	CHECK(r.fixed == 3);   // brightness, size, core
+	CHECK(def.elements.size() == 1);
+	CHECK_NEAR(def.elements[0].brightness, 0, 0);
+	CHECK_NEAR(def.elements[0].size, 1, 0);
+	CHECK_NEAR(def.elements[0].params[glow::Core], 1, 0);
+	CHECK(!r.notes.empty());
+
+	// 壊れたデータでは今の内容を変えない
+	def.name = "keep";
+	CHECK(!load_flare("{\"elements\":[", &def).ok);
+	CHECK(!load_flare("[]", &def).ok);
+	CHECK(!load_flare("{}", &def).ok);
+	CHECK(def.name == "keep");
+
+	// 全項目の往復
+	Element e = make_element(ElementType::Ring);
+	e.name = "輪 \"1\"";
+	e.visible = false; e.solo = true; e.locked = true; e.blend = BlendMode::Screen;
+	e.brightness = 0.37f; e.size = 1.25f; e.aspect = 0.6f; e.rotation = -33.3f; e.align = true; e.chroma = 0.2f;
+	e.position = 1.7f; e.offset = { 0.1f, -0.2f }; e.move = { 1, 0.5f }; e.seed = 999999;
+	e.gradient = { { 0, { 1, 0, 0 } }, { 0.3f, { 0, 1, 0 } }, { 0.6f, { 0, 0, 1 } }, { 1, { 0.2f, 0.4f, 0.6f } } };
+	e.params[ring::Arc] = 123.4f;
+	FlareDef a, b;
+	a.name = "往復";
+	a.elements = { e, make_element(ElementType::Streak) };
+	CHECK(load_flare(save_flare(a), &b).ok);
+	CHECK(save_flare(a) == save_flare(b));
+	CHECK(b.elements[0].name == e.name && b.elements[0].seed == 999999 && b.elements[0].locked && b.elements[0].rotation == e.rotation);
+
+	CHECK(builtin_presets().size() == 5);
+	for (const auto& p : builtin_presets()) {
+		r = load_flare(p.json, &def);
+		CHECK(r.ok && r.skipped == 0 && r.fixed == 0);
+		CHECK(!p.name.empty() && !def.elements.empty());
+	}
+	for (int t = 0; t < static_cast<int>(ElementType::Count); t++) {
+		const auto& d = type_desc(static_cast<ElementType>(t));
+		CHECK(d.params.size() <= kMaxTypeParams);
+		for (const auto& p : d.params) CHECK(p.min <= p.def && p.def <= p.max);
+	}
+}
+
+static void test_color() {
+	for (float x : { 0.0f, 0.002f, 0.04f, 0.2f, 0.5f, 1.0f }) CHECK_NEAR(linear_to_srgb(srgb_to_linear(x)), x, 1e-5);
+	CHECK_NEAR(srgb_to_linear(0.5f), 0.2140, 1e-4);
+	for (int i = 0; i < 4; i++) for (int w = 0; w < 3; w++) {
+		const ColorSetup c = make_color_setup(static_cast<InputSpace>(i), static_cast<WorkSpace>(w));
+		const Vec3 white = mul(c.srgb_to_work, { 1, 1, 1 });
+		for (float v : white) CHECK_NEAR(v, 1, 1e-4);
+		const Vec3 back = mul(c.from_work, mul(c.to_work, { 0.2f, 0.5f, 0.9f }));
+		CHECK_NEAR(back[0], 0.2, 1e-4);
+		CHECK_NEAR(back[1], 0.5, 1e-4);
+		CHECK_NEAR(back[2], 0.9, 1e-4);
+		CHECK_NEAR(c.luma[0] + c.luma[1] + c.luma[2], 1, 1e-4);
+	}
+	const ColorSetup s = make_color_setup(InputSpace::sRGB, WorkSpace::Rec2020);
+	CHECK_NEAR(s.to_work[0][0], 0.6274, 5e-4); // BT.2087 の値
+	CHECK_NEAR(s.to_work[1][0], 0.0691, 5e-4);
+	CHECK_NEAR(s.to_work[2][2], 0.8956, 5e-4);
+}
+
+static void test_layout() {
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	FrameParams f;
+	f.light[0] = 500; f.light[1] = 300; f.center[0] = 960; f.center[1] = 540;
+	std::vector<Instance> out;
+	FlareDef def;
+	def.elements = { make_element(ElementType::Glow) };
+	def.elements[0].position = 2;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out.size() == 1);
+	CHECK_NEAR(out[0].pos[0], 1420, 1e-3); // 中心をはさんだ反対側
+	CHECK_NEAR(out[0].pos[1], 780, 1e-3);
+	CHECK_NEAR(out[0].lmax[0], 540, 1e-3); // size 1 = 短い辺
+
+	def.elements[0].align = true;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK_NEAR(std::atan2(out[0].dir[1], out[0].dir[0]), std::atan2(240.0, 460.0), 1e-5);
+
+	// 画面の外・見えないもの・明るさ0・大きさ0は描かない
+	def.elements[0].offset = { 5, 0 };
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out.empty());
+	def.elements[0].offset = { 0, 0 };
+	f.brightness = 0;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out.empty());
+	f.brightness = 1;
+	def.elements[0].visible = false;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out.empty());
+
+	// 本数・ソロ・シード
+	def.elements = { make_element(ElementType::Glint), make_element(ElementType::Glow) };
+	def.elements[0].params[glint::Count] = 20;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out.size() == 21);
+	const float before = out[3].p[0];
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out[3].p[0] == before);
+	def.elements[0].seed = 2;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out[3].p[0] != before);
+	def.elements[1].solo = true;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out.size() == 1);
+
+	// 置き換え: 要素の色が消えて、色の項目の色になる
+	def.elements = { make_element(ElementType::Glow) };
+	def.elements[0].gradient = { { 0, { 1, 0, 0 } } };
+	f.tint = { 0, 0, 1 };
+	f.colorize = true;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK_NEAR(out[0].color[0][0], 0, 1e-6);
+	CHECK_NEAR(out[0].color[0][2], 0.2126, 1e-3);
+
+	// 多すぎる要素でも上限で止まる
+	def.elements.assign(kMaxElements, make_element(ElementType::Glint));
+	for (auto& e : def.elements) e.params[glint::Count] = 256;
+	build_instances(def, f, color, 1920, 1080, &out);
+	CHECK(out.size() == kMaxInstances);
+}
+
+int main() {
+	test_json();
+	test_model();
+	test_color();
+	test_layout();
+	return finish("core_tests");
+}

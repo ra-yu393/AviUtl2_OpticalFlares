@@ -1,0 +1,365 @@
+// 実際に D3D11 で描いて確かめる試験。引数にフォルダを渡すと、サンプルの画像(PPM)も書き出す
+#include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <logger2.h>
+
+#include "check.h"
+#include "core/log.h"
+#include "flare/presets.h"
+#include "gpu/flare_renderer.h"
+#include "gpu/state_guard.h"
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace flare;
+using Microsoft::WRL::ComPtr;
+
+namespace {
+
+ComPtr<ID3D11Device> dev;
+ComPtr<ID3D11DeviceContext> ctx;
+FlareRenderer renderer;
+
+struct Image {
+	int w = 0, h = 0;
+	std::vector<float> px;
+	const float* at(int x, int y) const { return &px[static_cast<size_t>(y * w + x) * 4]; }
+};
+
+float half_to_float(uint16_t h) {
+	const int e = (h >> 10) & 31, m = h & 1023;
+	const float s = h & 0x8000 ? -1.0f : 1.0f;
+	if (e == 31) return m ? NAN : s * INFINITY;
+	return s * (e ? std::ldexp(1.0f + m / 1024.0f, e - 15) : std::ldexp(m / 1024.0f, -14));
+}
+
+ComPtr<ID3D11Texture2D> texture(int w, int h, DXGI_FORMAT fmt, UINT bind, const float* fill = nullptr) {
+	D3D11_TEXTURE2D_DESC d = {};
+	d.Width = static_cast<UINT>(w); d.Height = static_cast<UINT>(h);
+	d.MipLevels = d.ArraySize = 1;
+	d.Format = fmt;
+	d.SampleDesc.Count = 1;
+	d.BindFlags = bind;
+	std::vector<uint8_t> data(static_cast<size_t>(w * h) * 4);
+	D3D11_SUBRESOURCE_DATA init = { data.data(), static_cast<UINT>(w * 4), 0 };
+	if (fill) for (size_t i = 0; i < data.size(); i++) data[i] = static_cast<uint8_t>(std::lround(fill[i % 4] * 255));
+	ComPtr<ID3D11Texture2D> t;
+	dev->CreateTexture2D(&d, fill ? &init : nullptr, &t);
+	return t;
+}
+
+Image read(ID3D11Texture2D* t) {
+	D3D11_TEXTURE2D_DESC d;
+	t->GetDesc(&d);
+	const DXGI_FORMAT fmt = d.Format;
+	d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ComPtr<ID3D11Texture2D> s;
+	dev->CreateTexture2D(&d, nullptr, &s);
+	ctx->CopyResource(s.Get(), t);
+	Image im;
+	im.w = static_cast<int>(d.Width); im.h = static_cast<int>(d.Height);
+	im.px.resize(static_cast<size_t>(im.w * im.h) * 4);
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (FAILED(ctx->Map(s.Get(), 0, D3D11_MAP_READ, 0, &m))) return im;
+	for (int y = 0; y < im.h; y++) {
+		const uint8_t* row = static_cast<uint8_t*>(m.pData) + m.RowPitch * static_cast<size_t>(y);
+		for (int x = 0; x < im.w * 4; x++) {
+			float& o = im.px[static_cast<size_t>(y * im.w * 4 + x)];
+			if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) { uint16_t v; std::memcpy(&v, row + x * 2, 2); o = half_to_float(v); }
+			else o = row[x] / 255.0f;
+		}
+	}
+	ctx->Unmap(s.Get(), 0);
+	return im;
+}
+
+FrameParams frame_for(int w, int h, float lx = 0.3f, float ly = 0.3f) {
+	FrameParams f;
+	f.light[0] = w * lx; f.light[1] = h * ly;
+	f.center[0] = w * 0.5f; f.center[1] = h * 0.5f;
+	f.unit = static_cast<float>(std::min(w, h));
+	return f;
+}
+
+constexpr UINT kUavBind = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+
+Image draw(int w, int h, const FlareDef& def, const FrameParams& f, const FinishParams& fin, DXGI_FORMAT fmt = DXGI_FORMAT_R16G16B16A16_FLOAT, UINT bind = kUavBind, const float* fill = nullptr, const wchar_t** path = nullptr) {
+	auto t = texture(w, h, fmt, bind, fill);
+	CHECK(t != nullptr);
+	if (!t) return {};
+	const wchar_t* p = L"";
+	CHECK(renderer.render(ctx.Get(), t.Get(), def, f, fin, &p));
+	if (path) *path = p;
+	return read(t.Get());
+}
+
+float max_diff(const Image& a, const Image& b) {
+	if (a.px.size() != b.px.size() || a.px.empty()) return 1e9f;
+	float d = 0;
+	for (size_t i = 0; i < a.px.size(); i++) d = std::max(d, std::fabs(a.px[i] - b.px[i]));
+	return d;
+}
+
+bool all_finite(const Image& a) {
+	return !a.px.empty() && std::all_of(a.px.begin(), a.px.end(), [](float v) { return std::isfinite(v) && v >= 0; });
+}
+
+void save_ppm(const Image& im, const std::string& path) {
+	FILE* f = std::fopen(path.c_str(), "wb");
+	if (!f) return;
+	std::fprintf(f, "P6\n%d %d\n255\n", im.w, im.h);
+	for (size_t i = 0; i < im.px.size(); i += 4)
+		for (size_t k = 0; k < 3; k++) std::fputc(static_cast<int>(std::lround(std::clamp(im.px[i + k], 0.0f, 1.0f) * 255)), f);
+	std::fclose(f);
+}
+
+FlareDef preset(size_t i) {
+	FlareDef d;
+	load_flare(builtin_presets()[i].json, &d);
+	return d;
+}
+FlareDef single(ElementType t) {
+	FlareDef d;
+	d.elements = { make_element(t) };
+	return d;
+}
+
+void test_passthrough() {
+	const float fill[4] = { 0.2f, 0.4f, 0.1f, 0.6f }; // 乗算済みα
+	FinishParams fin;
+	fin.output = OutputMode::OverSource;
+	fin.bloom = 0.5f;
+	FrameParams f = frame_for(64, 48);
+	f.brightness = 0;
+	for (int tm = 0; tm < 4; tm++) for (int sp = 0; sp < 4; sp++) {
+		fin.tonemap = static_cast<ToneMap>(tm);
+		fin.input_space = static_cast<InputSpace>(sp);
+		const Image im = draw(64, 48, preset(0), f, fin, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind, fill);
+		bool same = true;
+		for (size_t i = 0; i < im.px.size(); i++) same = same && std::fabs(im.px[i] - std::lround(fill[i % 4] * 255) / 255.0f) < 1e-4f;
+		CHECK(same); // 明るさ0なら元画像と完全に同じ
+	}
+}
+
+void test_alpha() {
+	FinishParams fin;
+	fin.output = OutputMode::Transparent;
+	fin.dither = false;
+	const FlareDef d = single(ElementType::Glow);
+	const Image im = draw(320, 180, d, frame_for(320, 180), fin);
+	CHECK(all_finite(im));
+	bool ok = true;
+	for (size_t i = 0; i < im.px.size(); i += 4) {
+		const float m = std::min(std::max({ im.px[i], im.px[i + 1], im.px[i + 2] }), 1.0f);
+		ok = ok && std::fabs(im.px[i + 3] - m) < 2e-3f;
+	}
+	CHECK(ok);                          // 透明: α = 光の明るさ
+	CHECK(im.at(319, 179)[3] == 0);     // 光の届かない所は透明
+	fin.output = OutputMode::Black;
+	CHECK(draw(320, 180, d, frame_for(320, 180), fin).at(319, 179)[3] == 1);
+}
+
+// 解像度を変えても見た目が変わらない
+void test_resolution() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	for (float bloom : { 0.0f, 0.5f }) {
+		fin.bloom = bloom;
+		const FlareDef d = single(ElementType::Glow);
+		const Image a = draw(480, 270, d, frame_for(480, 270), fin), b = draw(960, 540, d, frame_for(960, 540), fin);
+		float diff = 0;
+		for (int y = 0; y < 270; y += 3) for (int x = 0; x < 480; x += 3) for (int k = 0; k < 3; k++) {
+			const float v = (b.at(x * 2, y * 2)[k] + b.at(x * 2 + 1, y * 2)[k] + b.at(x * 2, y * 2 + 1)[k] + b.at(x * 2 + 1, y * 2 + 1)[k]) / 4;
+			diff = std::max(diff, std::fabs(a.at(x, y)[k] - v));
+		}
+		std::printf("  解像度2倍との差(ブルーム %.1f): %.4f\n", bloom, diff);
+		CHECK(diff < (bloom > 0 ? 0.06f : 0.02f));
+	}
+}
+
+// ブルームは中心がずれず、強さ0なら結果が変わらない。奇数の大きさでも同じ
+void test_bloom() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	FlareDef d = single(ElementType::Glow);
+	d.elements[0].size = 0.1f;
+	for (int w : { 257, 256, 333 }) {
+		const int h = 201;
+		const FrameParams f = frame_for(w, h, 0.5f, 0.5f);
+		fin.bloom = 1;
+		fin.bloom_radius = 0.8f;
+		const Image im = draw(w, h, d, f, fin);
+		CHECK(all_finite(im));
+		float asym = 0;
+		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) asym = std::max(asym, std::fabs(im.at(x, y)[0] - im.at(w - 1 - x, h - 1 - y)[0]));
+		std::printf("  ブルームの左右上下の差 %dx%d: %.4f\n", w, h, asym);
+		CHECK(asym < 0.03f);
+		CHECK(im.at(w / 2 + 40, h / 2)[0] > 0.0f); // 要素の外まで光が広がる
+		fin.bloom = 0;
+		CHECK(draw(w, h, d, f, fin).at(w / 2 + 40, h / 2)[0] == 0.0f);
+	}
+}
+
+// CS と PS、フォーマットの違いで結果が変わらない
+void test_paths() {
+	FinishParams fin;
+	fin.bloom = 0.3f;
+	fin.dither = false;
+	fin.output = OutputMode::OverSource;
+	const float fill[4] = { 0.2f, 0.3f, 0.4f, 1 };
+	const FlareDef d = preset(0);
+	const FrameParams f = frame_for(320, 180);
+	const wchar_t *p1 = L"", *p2 = L"";
+	const Image a = draw(320, 180, d, f, fin, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind, fill, &p1);
+	const Image b = draw(320, 180, d, f, fin, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET, fill, &p2);
+	std::printf("  合成の方式: %ls / %ls  差 %.4f\n", p1, p2, max_diff(a, b));
+	CHECK(std::wstring(p1) == L"CS/UAV(unorm)" && std::wstring(p2) == L"PS/RTV");
+	CHECK(max_diff(a, b) <= 1.01f / 255);
+}
+
+// 計算の色空間を変えても、色かぶりや壊れた値が出ない
+void test_spaces() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	FlareDef d = single(ElementType::Glow); // 白い光
+	d.elements[0].brightness = 0.5f;
+	const FrameParams f = frame_for(160, 90);
+	Image first;
+	for (int i = 0; i < 4; i++) for (int w = 0; w < 3; w++) {
+		fin.input_space = static_cast<InputSpace>(i);
+		fin.work_space = static_cast<WorkSpace>(w);
+		const Image im = draw(160, 90, d, f, fin);
+		CHECK(all_finite(im));
+		const float* c = im.at(48, 27);
+		CHECK_NEAR(c[0], c[1], 3e-3);
+		CHECK_NEAR(c[1], c[2], 3e-3);
+		CHECK(all_finite(draw(160, 90, preset(3), f, fin)));
+	}
+}
+
+void test_extremes() {
+	FinishParams fin;
+	fin.bloom = 2;
+	FrameParams f = frame_for(200, 113);
+	for (int t = 0; t < static_cast<int>(ElementType::Count); t++) {
+		const auto type = static_cast<ElementType>(t);
+		const auto& desc = type_desc(type).params;
+		for (int mode = 0; mode < 2; mode++) {
+			FlareDef d = single(type);
+			for (size_t i = 0; i < desc.size(); i++) d.elements[0].params[i] = mode ? desc[i].max : desc[i].min;
+			d.elements[0].chroma = 1;
+			d.elements[0].brightness = 1000;
+			for (float size : { 0.0f, 0.001f, 1.0f, 20.0f }) {
+				d.elements[0].size = size;
+				const Image im = draw(200, 113, d, f, fin);
+				if (!all_finite(im)) std::printf("  type=%d mode=%d size=%g\n", t, mode, size);
+				CHECK(all_finite(im));
+			}
+		}
+	}
+	for (int s : { 1, 7, 9, 17 }) CHECK(all_finite(draw(s, s, preset(0), frame_for(s, s), fin))); // とても小さい画像
+}
+
+// スクリーンは 1 を超えず、下の光を暗くしない
+void test_screen() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	const FrameParams f = frame_for(160, 90);
+	FlareDef d = single(ElementType::Glow);
+	const Image base = draw(160, 90, d, f, fin);
+	Element e = make_element(ElementType::Ring);
+	e.blend = BlendMode::Screen;
+	d.elements.push_back(e);
+	const Image both = draw(160, 90, d, f, fin);
+	float lowest = 1;
+	for (size_t i = 0; i < base.px.size(); i++) lowest = std::min(lowest, both.px[i] - base.px[i]);
+	CHECK(lowest > -2e-3f);
+	CHECK(max_diff(base, both) > 0.1f);
+}
+
+// 本体のステートを元に戻す
+void test_state_guard() {
+	ctx->ClearState();
+	auto t = texture(64, 64, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind);
+	auto mine = texture(16, 16, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind);
+	ComPtr<ID3D11RenderTargetView> rtv;
+	dev->CreateRenderTargetView(mine.Get(), nullptr, &rtv);
+	ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+	const D3D11_VIEWPORT vp = { 1, 2, 3, 4, 0, 1 };
+	ctx->RSSetViewports(1, &vp);
+	ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+	{
+		StateGuard guard(ctx.Get());
+		FinishParams fin;
+		fin.bloom = 1;
+		CHECK(renderer.render(ctx.Get(), t.Get(), preset(0), frame_for(64, 64), fin, nullptr));
+	}
+	ComPtr<ID3D11RenderTargetView> got;
+	ctx->OMGetRenderTargets(1, &got, nullptr);
+	UINT n = 1;
+	D3D11_VIEWPORT v = {};
+	ctx->RSGetViewports(&n, &v);
+	D3D11_PRIMITIVE_TOPOLOGY topo;
+	ctx->IAGetPrimitiveTopology(&topo);
+	ComPtr<ID3D11InputLayout> il;
+	ctx->IAGetInputLayout(&il);
+	ComPtr<ID3D11VertexShader> vs;
+	ctx->VSGetShader(&vs, nullptr, nullptr);
+	ComPtr<ID3D11ComputeShader> cs;
+	ctx->CSGetShader(&cs, nullptr, nullptr);
+	ComPtr<ID3D11SamplerState> smp;
+	ctx->CSGetSamplers(0, 1, &smp);
+	ComPtr<ID3D11Buffer> vb;
+	UINT stride = 0, offset = 0;
+	ctx->IAGetVertexBuffers(0, 1, &vb, &stride, &offset);
+	CHECK(got.Get() == rtv.Get());
+	CHECK(v.TopLeftX == 1 && v.Height == 4);
+	CHECK(topo == D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+	CHECK(!il && !vs && !cs && !smp && !vb);
+	ctx->ClearState();
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	static LOG_HANDLE logger;
+	logger.log = logger.info = logger.warn = logger.error = logger.verbose = [](LOG_HANDLE*, LPCWSTR m) { std::printf("%s\n", wide_to_utf8(m).c_str()); };
+	log_set_handle(&logger);
+	const D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
+	HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+	if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+	CHECK(SUCCEEDED(hr) && renderer.init(dev.Get()));
+	if (g_failed) return finish("render_tests");
+
+	if (argc > 1) {
+		FinishParams fin;
+		fin.bloom = 0.15f;
+		for (size_t i = 0; i < builtin_presets().size(); i++)
+			save_ppm(draw(960, 540, preset(i), frame_for(960, 540), fin, DXGI_FORMAT_R8G8B8A8_UNORM), std::string(argv[1]) + "/preset" + std::to_string(i) + ".ppm");
+		for (int t = 0; t < static_cast<int>(ElementType::Count); t++) {
+			FlareDef d = single(static_cast<ElementType>(t));
+			d.elements[0].chroma = 0.3f;
+			if (t == static_cast<int>(ElementType::Ring)) d.elements[0].params[ring::Arc] = 200;
+			save_ppm(draw(480, 270, d, frame_for(480, 270, 0.5f, 0.5f), FinishParams{}, DXGI_FORMAT_R8G8B8A8_UNORM), std::string(argv[1]) + "/type" + std::to_string(t) + ".ppm");
+		}
+		return finish("render_tests(画像の書き出し)");
+	}
+	test_passthrough();
+	test_alpha();
+	test_resolution();
+	test_bloom();
+	test_paths();
+	test_spaces();
+	test_extremes();
+	test_screen();
+	test_state_guard();
+	return finish("render_tests");
+}
