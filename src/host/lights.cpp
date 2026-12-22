@@ -1,4 +1,4 @@
-// 光源の位置を決める: 座標・ほかのオブジェクト・画像の明るい部分・形の輪郭
+// 光源の位置を決める: 座標・3D座標・ほかのオブジェクト・画像の明るい部分・形の輪郭
 #include <windows.h>
 #include <cstdint>
 #include <cstddef>
@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <list>
 #include <mutex>
 #include <string>
@@ -22,8 +23,9 @@ namespace {
 
 constexpr const wchar_t* kResource = L"resource:LuminousFlareSource"; // フィルタ処理のあとに本体が捨てる
 
-bool same(const std::vector<LightSource>& a, const std::vector<LightSource>& b) {
-	if (a.size() != b.size()) return false;
+bool same(const LightSnapshot& p, const LightSnapshot& q) {
+	const std::vector<LightSource>&a = p.lights, &b = q.lights;
+	if (a.size() != b.size() || p.found != q.found || p.view != q.view || std::memcmp(&p.camera, &q.camera, sizeof(Camera)) != 0 || std::memcmp(&p.to_image, &q.to_image, sizeof(Transform2D)) != 0) return false;
 	for (size_t i = 0; i < a.size(); i++) {
 		if (std::fabs(a[i].x - b[i].x) > 0.05f || std::fabs(a[i].y - b[i].y) > 0.05f || std::fabs(a[i].brightness - b[i].brightness) > 0.002f || std::fabs(a[i].scale - b[i].scale) > 0.002f || a[i].tint != b[i].tint) return false;
 	}
@@ -55,18 +57,57 @@ std::vector<LightSource> points(const FlareSettings& s) {
 	return v;
 }
 
-bool image_param(FILTER_PROC_VIDEO* video, OBJECT_HANDLE object, double offset, OBJECT_IMAGE_PARAM* p) {
-	*p = OBJECT_IMAGE_PARAM{};
-	return video->get_output_image_param && video->get_output_image_param(object, offset, p, sizeof(*p)) && std::isfinite(p->x) && std::isfinite(p->y) && std::isfinite(p->rz);
+Point3 point_at(const FlareSettings& s, int point) {
+	if (point < PointExtra) return { s.light_x, s.light_y, s.light_z };
+	const auto& e = s.source.extra[point - PointExtra];
+	return { e.x, e.y, e.z };
 }
 
-Transform2D placement(const OBJECT_IMAGE_PARAM& p) { return Transform2D::place(p.x, p.y, p.rz, p.sx, p.sy); }
+// 「3D座標」の光源を、画像の中に置く
+std::vector<LightSource> space_points(const FlareSettings& s, const Camera& camera, const Transform2D& to_image) {
+	std::vector<LightSource> v = points(s);
+	const Point3 front = Placement::make({}, { s.source.facing_x, s.source.facing_y, 0 }, { 1, 1, 1 }, {}).front();
+	for (size_t i = 0; i < v.size(); i++) {
+		LightSource& l = v[i];
+		place_light(&l, camera, point_at(s, i ? PointExtra + static_cast<int>(i) - 1 : static_cast<int>(PointLight)), &front, s.source.depth);
+		if (!to_image.apply(l.x, l.y, &l.x, &l.y)) l.brightness = 0;
+	}
+	return v;
+}
 
-// シーンの座標から、このフレアの画像の座標へ。フレアの側の「標準描画」で動かした分を打ち消す
-Transform2D scene_to_image(FILTER_PROC_VIDEO* video) {
+bool image_param(FILTER_PROC_VIDEO* video, OBJECT_HANDLE object, double offset, OBJECT_IMAGE_PARAM* p) {
+	*p = OBJECT_IMAGE_PARAM{};
+	return video->get_output_image_param && video->get_output_image_param(object, offset, p, sizeof(*p)) && std::isfinite(p->x) && std::isfinite(p->y) && std::isfinite(p->z) && std::isfinite(p->rx) && std::isfinite(p->ry) && std::isfinite(p->rz);
+}
+
+Placement placement(const OBJECT_IMAGE_PARAM& p) {
+	return Placement::make({ p.x, p.y, p.z }, { p.rx, p.ry, p.rz }, { p.sx, p.sy, p.sz }, { p.cx, p.cy, p.cz });
+}
+
+// 今の視点。カメラ制御の対象でなければ、標準の視点
+Camera current_camera(FILTER_PROC_VIDEO* video, LightSnapshot::View* view) {
+	*view = LightSnapshot::View::Plain;
+	const CAMERA_MODE mode = video->get_camera_mode ? video->get_camera_mode() : CAMERA_MODE::OFF;
+	CAMERA_PARAM p = {};
+	if (mode == CAMERA_MODE::OFF || !video->get_camera_param || !video->get_camera_param(&p, sizeof(p))) return {};
+	// 上方向の Y の符号(画面の上がマイナスか)は、SDK のヘッダに書かれていない。
+	// カメラが逆さまになることはまれなので、最初に見た向きを上とみなす
+	static std::atomic<int> sign{ 0 };
+	if (!sign && std::fabs(p.up.y) > 0.3f) {
+		sign = p.up.y > 0 ? -1 : 1;
+		FINFO(L"カメラの上方向は (%.2f, %.2f, %.2f)。Y の%lsを画面の上とみなします", p.up.x, p.up.y, p.up.z, p.up.y > 0 ? L"プラス" : L"マイナス");
+	}
+	*view = mode == CAMERA_MODE::EDIT_VIEW ? LightSnapshot::View::Edit : LightSnapshot::View::Camera;
+	const double k = sign < 0 ? -1 : 1;
+	return Camera::look({ p.pos.x, p.pos.y, p.pos.z }, { p.target.x, p.target.y, p.target.z }, { p.up.x * k, p.up.y * k, p.up.z * k }, p.angle, p.distance);
+}
+
+// 画面の位置から、フレアを描く画像の中の位置へ。フレアの側の「標準描画」で動かした分を打ち消す
+Transform2D screen_to_image(FILTER_PROC_VIDEO* video, const Camera& camera, const PinnedPlane& plane) {
+	if (plane.pinned) return plane.own.inverse();
 	OBJECT_IMAGE_PARAM own;
 	if (video->object->is_filter_object() || !image_param(video, nullptr, 0, &own)) return {};
-	return placement(own).inverse();
+	return placement(own).view(video->object->is_camera_target() ? camera : Camera{}).inverse();
 }
 
 // 対象のオブジェクト。自動なら、すぐ上(番号の小さいほう)のレイヤーから探す
@@ -114,41 +155,45 @@ void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, LightSnapsh
 	// 遅れの時刻を真ん中にして、前後をならす
 	constexpr int kSamples = 9;
 	const int n = o.smooth > 0 ? kSamples : 1;
-	double sum = 0, x = 0, y = 0, sx = 0, sy = 0, alpha = 0, turn = 0, first = 0;
+	constexpr size_t kFields = sizeof(OBJECT_IMAGE_PARAM) / sizeof(float);
+	double sum = 0, total[kFields] = {};
+	OBJECT_IMAGE_PARAM p;
 	for (int i = 0; i < n; i++) {
 		const double t = n > 1 ? static_cast<double>(i) / (n - 1) * 2 - 1 : 0, w = 1 - 0.8 * t * t;
-		OBJECT_IMAGE_PARAM p;
 		if (!image_param(video, target, -o.delay + t * o.smooth * 0.5, &p)) continue; // オブジェクトの始まりより前など
-		if (sum == 0) first = p.rz;
+		float field[kFields];
+		std::memcpy(field, &p, sizeof(p));
+		for (size_t k = 0; k < kFields; k++) total[k] += w * field[k];
 		sum += w;
-		x += w * p.x; y += w * p.y; sx += w * p.sx; sy += w * p.sy; alpha += w * p.alpha; turn += w * (p.rz - first);
 	}
-	OBJECT_IMAGE_PARAM p;
 	if (sum > 0) {
-		p = OBJECT_IMAGE_PARAM{};
-		p.x = static_cast<float>(x / sum); p.y = static_cast<float>(y / sum);
-		p.sx = static_cast<float>(sx / sum); p.sy = static_cast<float>(sy / sum);
-		p.rz = static_cast<float>(first + turn / sum);
-		p.alpha = static_cast<float>(alpha / sum);
+		float field[kFields];
+		for (size_t k = 0; k < kFields; k++) field[k] = static_cast<float>(total[k] / sum);
+		std::memcpy(&p, field, sizeof(p));
 	} else if (!image_param(video, target, 0, &p)) {
 		out->found = false;
 		return;
 	}
 	// ずれは対象の上の位置。対象が回ったり大きくなったりすると、一緒に動く
-	out->offset = placement(p).then(scene_to_image(video));
+	const Placement place = placement(p);
+	out->offset = place.view(out->camera).then(out->to_image);
 	out->has_offset = true;
 	LightSource l;
-	out->offset.apply(static_cast<float>(o.offset_x), static_cast<float>(o.offset_y), &l.x, &l.y);
-	if (o.object_alpha) l.brightness = std::clamp(p.alpha, 0.0f, 1.0f);
+	const Point3 front = place.front();
+	place_light(&l, out->camera, place.apply({ o.offset_x, o.offset_y, 0 }), &front, o.depth);
+	if (!out->to_image.apply(l.x, l.y, &l.x, &l.y)) l.brightness = 0;
+	if (o.object_alpha) l.brightness *= std::clamp(p.alpha, 0.0f, 1.0f);
 	const float size = std::sqrt(std::fabs(p.sx * p.sy));
-	l.scale = 1 + (size - 1) * static_cast<float>(std::clamp(o.object_size / 100.0, 0.0, 1.0));
+	l.scale *= 1 + (size - 1) * static_cast<float>(std::clamp(o.object_size / 100.0, 0.0, 1.0));
 	out->lights.push_back(l);
 }
 
 void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const LightOptions& o, ID3D11Texture2D* image, LightSnapshot* out) {
 	const bool outline = o.kind == LightKind::Outline;
 	ID3D11Texture2D* source = nullptr;
-	Transform2D place;
+	Transform2D place;       // 絵の中の位置から、画像の中の位置へ
+	Placement plane;         // レイヤーの絵の、3D での置き方
+	bool in_space = false;
 	if (o.layer > 0 || (outline && !image)) {
 		// レイヤーの絵。オブジェクトの置き方に合わせて動かす
 		int layer = 0;
@@ -156,13 +201,15 @@ void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSam
 		OBJECT_IMAGE_PARAM p;
 		if (target && image_param(video, target, 0, &p)) {
 			source = copy_layer(video, layer + layer_base(video));
-			place = placement(p).then(scene_to_image(video));
+			plane = placement(p);
+			in_space = true;
+			place = plane.view(out->camera).then(out->to_image);
 		}
 	} else if (image) {
 		source = image; // 掛ける画像そのもの
 	} else if (video->get_framebuffer_texture2d) {
 		source = video->get_framebuffer_texture2d(); // 下の絵(このレイヤーより前に描かれたもの)全体
-		place = scene_to_image(video);
+		place = out->to_image;
 	}
 	SampleGrid grid;
 	out->found = source && sampler.sample(ctx, source, outline ? o.resolution * 2 : o.resolution, outline && o.outline_alpha, &grid);
@@ -172,10 +219,14 @@ void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSam
 	out->lights = outline ? along_outline(grid, o.outline) : find_spots(grid, o.spots);
 	for (size_t i = 0; i < out->lights.size(); i++) {
 		LightSource& l = out->lights[i];
-		place.apply((l.x - 0.5f) * static_cast<float>(desc.Width), (l.y - 0.5f) * static_cast<float>(desc.Height), &l.x, &l.y);
+		const float x = (l.x - 0.5f) * static_cast<float>(desc.Width), y = (l.y - 0.5f) * static_cast<float>(desc.Height);
+		if (in_space) {
+			const Point3 front = plane.front();
+			place_light(&l, out->camera, plane.apply({ x, y, 0 }), &front, o.depth);
+		}
+		if (!place.apply(x, y, &l.x, &l.y)) l.brightness = 0;
 		if (i == 0) {
-			out->offset.t[0] = l.x;
-			out->offset.t[1] = l.y;
+			out->offset = Transform2D::shift(l.x, l.y);
 			out->has_offset = true;
 		}
 		l.x += static_cast<float>(o.offset_x);
@@ -192,17 +243,69 @@ UINT g_message = 0;
 
 } // namespace
 
-void place_points(FlareSettings* s, int width, int height) {
-	std::vector<LightSource> v = points(*s);
+PinnedPlane pin_to_screen(FILTER_PROC_VIDEO* video) {
+	PinnedPlane plane;
+	LightSnapshot::View view;
+	const Camera camera = current_camera(video, &view);
+	if (view == LightSnapshot::View::Plain || !video->object->is_camera_target() || !video->param || !video->set_billboard_mode) return plane;
+	OBJECT_IMAGE_PARAM own = {};
+	own.sx = own.sy = own.sz = 1;
+	OBJECT_IMAGE_PARAM read;
+	if (image_param(video, nullptr, 0, &read)) own = read;
+	// カメラの正面の、画面と同じ大きさに見える所に置いて、カメラに向ける
+	Point3 at = camera.at(own.x, own.y, camera.distance);
+	alignas(16) float m[16] = {};
+	if (video->object->is_group_target() && video->get_group_matrix && video->get_group_matrix(reinterpret_cast<DirectX::XMMATRIX*>(m))) {
+		// グループ制御はこのあとに掛かるので、先に打ち消しておく(行ベクトルに右から掛ける行列)
+		const Point3 x{ m[0], m[1], m[2] }, y{ m[4], m[5], m[6] }, z{ m[8], m[9], m[10] }, d = at - Point3{ m[12], m[13], m[14] };
+		const double det = x.dot(y.cross(z));
+		if (std::isfinite(det) && std::fabs(det) > 1e-9) at = Point3{ d.dot(y.cross(z)), d.dot(z.cross(x)), d.dot(x.cross(y)) } * (1 / det);
+	}
+	if (!at.finite()) return plane;
+	video->param->x = static_cast<float>(at.x - own.x);
+	video->param->y = static_cast<float>(at.y - own.y);
+	video->param->z = static_cast<float>(at.z - own.z);
+	video->param->rx = -own.rx;
+	video->param->ry = -own.ry;
+	video->set_billboard_mode(BILLBOARD_MODE::CAMERA);
+	plane.pinned = true;
+	plane.own = Placement::make({ own.x, own.y, 0 }, { 0, 0, own.rz }, { own.sx, own.sy, 1 }, { own.cx, own.cy, 0 }).view({});
+	return plane;
+}
+
+void place_points(FlareSettings* s, const LightSnapshot& last, int width, int height) {
+	std::vector<LightSource> v = s->source.kind == LightKind::Space ? space_points(*s, last.camera, last.to_image) : points(*s);
 	finish(&v, s->source, width, height);
 	s->lights = std::move(v);
 }
 
-LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const FlareSettings& s, ID3D11Texture2D* image, int width, int height) {
+bool locate_point(const FlareSettings& s, const LightSnapshot& last, int point, float* x, float* y) {
+	return last.camera.project(point_at(s, point), x, y) && last.to_image.apply(*x, *y, x, y);
+}
+
+void move_point(FlareSettings* s, const LightSnapshot& last, int point, float x, float y) {
+	float sx, sy;
+	if (!last.to_image.inverse().apply(x, y, &sx, &sy)) return;
+	const Point3 from = point_at(*s, point), to = last.camera.at(sx, sy, last.camera.depth(from));
+	const double z = std::fabs(to.z - from.z) > 0.05 ? to.z : from.z;
+	if (point < PointExtra) {
+		s->light_x = to.x; s->light_y = to.y; s->light_z = z;
+	} else {
+		auto& e = s->source.extra[point - PointExtra];
+		e.x = to.x; e.y = to.y; e.z = z;
+	}
+}
+
+LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const FlareSettings& s, ID3D11Texture2D* image, const PinnedPlane& plane, int width, int height) {
 	LightSnapshot out;
 	out.width = width;
 	out.height = height;
+	if (s.source.kind != LightKind::Point) {
+		out.camera = current_camera(video, &out.view);
+		out.to_image = screen_to_image(video, out.camera, plane);
+	}
 	switch (s.source.kind) {
+	case LightKind::Space: out.lights = space_points(s, out.camera, out.to_image); break;
 	case LightKind::Object: resolve_object(video, s.source, &out); break;
 	case LightKind::Spots:
 	case LightKind::Outline: resolve_picture(video, ctx, sampler, s.source, image, &out); break;
@@ -218,7 +321,7 @@ void remember_lights(FILTER_PROC_VIDEO* video, const LightSnapshot& snapshot) {
 	auto it = std::find_if(g_remembered.begin(), g_remembered.end(), [&](const Remembered& r) { return r.object == id; });
 	bool changed = true;
 	if (it != g_remembered.end()) {
-		changed = !same(it->snapshot.lights, snapshot.lights) || it->snapshot.found != snapshot.found;
+		changed = !same(it->snapshot, snapshot);
 		it->snapshot = snapshot;
 		g_remembered.splice(g_remembered.begin(), g_remembered, it);
 	} else {

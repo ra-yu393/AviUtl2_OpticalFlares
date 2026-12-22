@@ -53,13 +53,13 @@ struct EdgeParams {
 // 明るさの倍率。x, y は左上からのピクセル
 float edge_factor(float x, float y, float width, float height, const EdgeParams& params);
 
-// 平面の変換: p' = m * p + t
+// 平面の変換(遠近を含む)。(x, y, 1) に m を掛けて、3つめの値で割る
 struct Transform2D {
-	float m[4] = { 1, 0, 0, 1 }; // 行ごと
-	float t[2] = { 0, 0 };
-	void apply(float x, float y, float* ox, float* oy) const { *ox = m[0] * x + m[1] * y + t[0]; *oy = m[2] * x + m[3] * y + t[1]; }
+	double m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; // 行ごと
+	bool apply(float x, float y, float* ox, float* oy) const; // カメラより後ろなどで決まらなければ false(値は 0)
 	Transform2D then(const Transform2D& next) const; // 自分の次に next を掛ける
 	Transform2D inverse() const;                      // つぶれているときは何もしない変換
+	static Transform2D shift(float x, float y);
 	static Transform2D place(float x, float y, float degrees, float sx, float sy);
 };
 

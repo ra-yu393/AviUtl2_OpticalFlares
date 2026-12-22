@@ -176,6 +176,9 @@ void make_image(int w, int h) {
 // 光源を探す元の絵(640x360、黒に白い四角。四角の中だけ不透明)
 ComPtr<ID3D11Texture2D> picture;
 std::wstring copied;
+int anchor_flag, anchor_index;
+std::vector<char> anchor_param;
+void (*anchor_moved)(ANCHOR_SECTION*);
 float anchor_at[2] = {};
 ComPtr<ID3D11Texture2D> boxes(const std::vector<RECT>& list) {
 	std::vector<uint32_t> px(640 * 360);
@@ -327,7 +330,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"光源", L"画面外", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"光源", L"画面外", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -338,7 +341,13 @@ int main(int argc, char** argv) {
 	static OBJECT_INFO object = {};
 	static ANCHOR_HANDLE anchor = {};
 	anchor.set_anchor_move_point = [](int, float, float, float, int, void (*)(ANCHOR_SECTION*)) { anchors++; };
-	anchor.set_anchor_move_point_param = [](int, float x, float y, float, int, void*, int, void (*)(ANCHOR_SECTION*)) { anchors++; anchor_at[0] = x; anchor_at[1] = y; };
+	anchor.set_anchor_move_point_param = [](int index, float x, float y, float, int flag, void* param, int size, void (*f)(ANCHOR_SECTION*)) {
+		anchors++;
+		if (index == 1) return; // 光軸の中心
+		anchor_at[0] = x; anchor_at[1] = y;
+		anchor_flag = flag; anchor_index = index; anchor_moved = f;
+		anchor_param.assign(static_cast<char*>(param), static_cast<char*>(param) + size);
+	};
 	anchor.set_anchor_line_color = [](float, float, float, float, float, float, int, PIXEL_RGBA) { anchors++; };
 	static FILTER_PROC_VIDEO video = {};
 	video.scene = &scene;
@@ -433,7 +442,89 @@ int main(int argc, char** argv) {
 	run();
 	CHECK(pixel(320, 240) > 240 && pixel(320, 120) < 230);
 	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::輪郭の位置")->value = 0;
+
+	// 3D座標: カメラ制御が無ければ、Z = 0 が画面と重なる標準の視点
+	static int billboard;
+	static OBJECT_IMAGE_PARAM placed = {}, own = {};
+	static CAMERA_PARAM camera = {};
+	static CAMERA_MODE camera_mode = CAMERA_MODE::OFF;
+	static float group[16] = { 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 30, 0, 0, 1 };
+	own.sx = own.sy = own.sz = own.alpha = 1;
+	video.param = &placed;
+	video.get_output_image_param = [](OBJECT_HANDLE o, double, OBJECT_IMAGE_PARAM* p, int size) { std::memcpy(static_cast<void*>(p), o ? &target : &own, static_cast<size_t>(size)); return true; };
+	video.get_camera_mode = []() { return camera_mode; };
+	video.get_camera_param = [](CAMERA_PARAM* p, int size) { if (camera_mode == CAMERA_MODE::OFF) return false; std::memcpy(static_cast<void*>(p), &camera, static_cast<size_t>(size)); return true; };
+	video.set_billboard_mode = [](BILLBOARD_MODE m) { billboard = static_cast<int>(m); };
+	video.get_group_matrix = [](DirectX::XMMATRIX* m) { std::memcpy(static_cast<void*>(m), group, sizeof(group)); return true; };
+	auto* lz = find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::Z");
+	const auto bright = [&](int x, int y) { return pixel(x, y) > 240; };
+	source->value = 4;
+	run();
+	CHECK(bright(220, 130) && billboard == 0 && placed.x == 0 && anchor_flag == 0);
+	lz->value = 1024;
+	run();
+	CHECK(bright(270, 155) && !bright(220, 130) && std::fabs(anchor_at[0] + 50) < 0.01f);
+	lz->value = -1500; // カメラより後ろ
+	run();
+	CHECK(pixel(320, 180) == 0 && pixel(220, 130) == 0);
+	// カメラ制御: カメラが右へ動くと左にずれ、フレアの面はカメラの正面に付いていく
+	lz->value = 0;
+	camera.pos = { 200, 0, -1024 }; camera.target = { 200, 0, 0 }; camera.up = { 0, -1, 0 }; camera.distance = 1024;
+	camera_mode = CAMERA_MODE::ON;
+	object.flag |= OBJECT_INFO::FLAG_CAMERA_TARGET;
+	run();
+	CHECK(bright(20, 130) && !bright(220, 130) && billboard == 3 && anchor_flag == ANCHOR_HANDLE::FLAG_SCREEN_POSITION);
+	CHECK(std::fabs(placed.x - 200) < 0.01f && std::fabs(placed.y) < 0.01f && std::fabs(placed.z) < 0.01f);
+	// 本体の画面のアンカーを動かすと、奥行きを変えずに X と Y が決まる
+	static std::map<void*, float> moved;
+	const auto drag_anchor = [&](float x, float y) {
+		moved.clear();
+		ANCHOR_SECTION a = {};
+		a.index = anchor_index; a.x = x; a.y = y; a.param = anchor_param.data();
+		a.set_filter_item_track_value = [](void* item, int, float v) { moved[item] = v; };
+		anchor_moved(&a);
+	};
+	drag_anchor(-150, 40);
+	CHECK(moved.size() == 2 && std::fabs(moved[lx] - 50) < 0.01f && std::fabs(moved[ly] - 40) < 0.01f);
+	// 横から見ると、画面の左右は Z になる
+	camera.pos = { -1024, 0, 0 }; camera.target = { 0, 0, 0 };
+	lx->value = 0; ly->value = 0; lz->value = -100;
+	run();
+	CHECK(bright(420, 180) && std::fabs(anchor_at[0] - 100) < 0.01f);
+	drag_anchor(60, 0);
+	CHECK(moved.count(lz) && std::fabs(moved[lz] + 60) < 0.01f && std::fabs(moved[lx]) < 0.01f);
+	// フレア自身の「標準描画」とグループ制御の分は、打ち消して同じ場所に出す
+	own.x = 40; own.y = 20;
+	run();
+	CHECK(bright(380, 160) && std::fabs(anchor_at[0] - 100) < 0.01f && std::fabs(anchor_at[1]) < 0.01f);
+	CHECK(std::fabs(placed.x + 40) < 0.01f && std::fabs(placed.y) < 0.01f && std::fabs(placed.z + 40) < 0.01f);
+	own.x = own.y = 0;
+	object.flag |= OBJECT_INFO::FLAG_GROUP_TARGET;
+	run();
+	CHECK(std::fabs(placed.x * 2 + 30) < 0.01f && std::fabs(placed.z) < 0.01f);
+	object.flag &= ~OBJECT_INFO::FLAG_GROUP_TARGET;
+	// 固定を切ると、面は本体に任せ、面の上の同じ場所に描く
+	auto* pinned = find_item<FILTER_ITEM_CHECK>(filters[0], L"カメラ::画面に固定する");
+	camera.pos = { 200, 0, -1024 }; camera.target = { 200, 0, 0 };
+	lx->value = -100; ly->value = -50; lz->value = 0;
+	pinned->value = false; billboard = 0; placed = {};
+	run();
+	CHECK(bright(220, 130) && billboard == 0 && placed.x == 0 && anchor_flag == 0);
+	pinned->value = true;
+	// オブジェクトに付ける: 奥にあるオブジェクトも、カメラから見た場所に出す
+	source->value = 1;
+	target.x = 200; target.y = 100; target.z = 1024; target.sz = 1;
+	run();
+	CHECK(bright(320, 230));
+	// 2D の座標は、カメラが動いても画面の同じ場所
 	source->value = 0;
+	run();
+	CHECK(bright(220, 130) && billboard == 3 && std::fabs(anchor_at[0] + 100) < 0.01f);
+	camera_mode = CAMERA_MODE::OFF;
+	object.flag &= ~OBJECT_INFO::FLAG_CAMERA_TARGET;
+	target.x = target.y = target.z = 0;
+	placed = {};
+	CHECK(errors == 0);
 
 	// 画面の外で消える
 	auto* fade = find_item<FILTER_ITEM_TRACK>(filters[0], L"画面外::消えるまでの距離");
@@ -633,6 +724,29 @@ int main(int argc, char** argv) {
 	CHECK(std::fabs(num(L"光源::X2") - (600 - 100 * 1920 / 551.0)) < 8 && std::fabs(num(L"光源::Y2") - (300 - 50 * 1920 / 551.0)) < 8);
 	CHECK(num(L"基本::光源X") == x2);
 
+	// 3D座標: 奥の光源も、見えている所をつかんで動かせる
+	values[L"光源::種類"] = utf8(L"3D座標");
+	values[L"光源::Z2"] = "1024.00";
+	source->value = 4;
+	filters[0]->func_proc_video(&video); // 本体が描いたときの視点を、窓も使う
+	source->value = 0;
+	values[L"光源::X2"] = "600.00"; values[L"光源::Y2"] = "300.00";
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	const POINT far_one = screen(300, 150);
+	drag(far_one.x, far_one.y, far_one.x + 40, far_one.y + 20);
+	CHECK(std::fabs(num(L"光源::X2") - (600 + 2 * 40 * 1920 / 551.0)) < 16 && std::fabs(num(L"光源::Y2") - (300 + 2 * 20 * 1920 / 551.0)) < 16 && num(L"光源::Z2") == 1024);
+	CHECK(num(L"基本::光源X") == x2);
+	click(700, 116); // 「フレア全体の設定」の「奥行き Z2」
+	pump(300);
+	drag(850, 545, 900, 545);
+	CHECK(num(L"光源::Z2") > 1100 && num(L"光源::Z") == 0);
+	if (argc > 8) pump(std::atoi(argv[8]) * 1000);
+	values.erase(L"光源::種類");
+	values[L"光源::Z2"] = "0.00";
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+
 	// 窓から光源の種類を変えると、オブジェクトの項目に書く
 	click(700, 116); // 「フレア全体の設定」
 	pump(300);
@@ -640,7 +754,7 @@ int main(int argc, char** argv) {
 	click(860, 460); // 「種類」
 	pump(300);
 	if (argc > 7) pump(std::atoi(argv[7]) * 1000);
-	click(800, 530); // 3番目の「明るい部分」
+	click(800, 555); // 4番目の「明るい部分」
 	pump(300);
 	std::printf("  種類: %s\n", values[L"光源::種類"].c_str());
 	CHECK(values[L"光源::種類"] == utf8(L"明るい部分"));
