@@ -8,9 +8,11 @@
 #include <plugin2.h>
 #include <filter2.h>
 #include <logger2.h>
+#include <cache2.h>
 
 #include "check.h"
 #include "core/names.h"
+#include "flare/presets.h"
 
 #include <cstring>
 #include <map>
@@ -115,6 +117,24 @@ void fill_host() {
 	host.register_event_listener = [](EVENT_TYPE, void*, void (*f)(void*)) { listeners.push_back(f); };
 }
 
+// にせもののキャッシュ: a.png は緑の画像、v.mp4 は 0 番が赤・ほかが緑の動画(30fps・60フレーム)
+CACHE_HANDLE cache;
+int last_frame = -1, released = 0;
+CACHE_FILE_IMAGE fake_frame(bool ok, uint32_t color) {
+	static uint32_t px[8 * 8];
+	for (auto& p : px) p = color;
+	return { { [](void*) { released++; }, px }, ok ? px : nullptr, 8, 8, 8 * 4, INPUT_PIXEL_FORMAT::RGBA };
+}
+void fill_cache() {
+	cache.get_video_file_info = [](LPCWSTR file, VIDEO_INFO* v, int) {
+		if (!wcsstr(file, L"v.mp4")) return false;
+		*v = { 2.0, 60, 1, 8, 8, 30, 1 };
+		return true;
+	};
+	cache.get_image_file_cache = [](LPCWSTR file) { return fake_frame(wcsstr(file, L"a.png") != nullptr, 0xff00ff00); };
+	cache.get_video_file_cache = [](LPCWSTR, int, int frame) { last_frame = frame; return fake_frame(true, frame ? 0xff00ff00 : 0xff0000ff); };
+}
+
 void make_image(int w, int h) {
 	D3D11_TEXTURE2D_DESC d = {};
 	d.Width = static_cast<UINT>(w); d.Height = static_cast<UINT>(h);
@@ -201,6 +221,8 @@ int main(int argc, char** argv) {
 	logger.warn = logger.error = [](LOG_HANDLE*, LPCWSTR m) { errors++; std::printf("! %s\n", utf8(m).c_str()); };
 	fill_edit();
 	fill_host();
+	fill_cache();
+	proc<void (*)(CACHE_HANDLE*)>(dll, "InitializeCache")(&cache); // 本体は InitializePlugin より先に呼ぶ
 	proc<void (*)(LOG_HANDLE*)>(dll, "InitializeLogger")(&logger);
 	CHECK(proc<bool (*)(DWORD)>(dll, "InitializePlugin")(2004900));
 	CHECK(wcscmp(proc<COMMON_PLUGIN_TABLE* (*)()>(dll, "GetCommonPluginTable")()->name, FLARE_PLUGIN_NAME) == 0);
@@ -252,8 +274,29 @@ int main(int argc, char** argv) {
 	filters[0]->func_proc_video(&video);
 	CHECK(first > 0 && errors == first);
 	CHECK(pixel(220, 130) > 240);
-	data->value = good;
 	errors = 0;
+
+	// 画像と動画の要素。動画はオブジェクトの時間で進み、終わったら先頭に戻る
+	data->value = L"{\"schema\":1,\"elements\":[{\"type\":\"image\",\"file\":\"C:\\\\絵\\\\a.png\"}]}";
+	filters[0]->func_proc_video(&video);
+	CHECK(pixel(220, 130) < 60);
+	data->value = L"{\"schema\":1,\"elements\":[{\"type\":\"image\",\"file\":\"C:\\\\絵\\\\v.mp4\"}]}";
+	filters[0]->func_proc_video(&video);
+	CHECK(last_frame == 0 && pixel(220, 130) > 200);
+	object.time = 0.5;
+	filters[0]->func_proc_video(&video);
+	CHECK(last_frame == 15 && pixel(220, 130) < 60);
+	object.time = 2.1;
+	filters[0]->func_proc_video(&video);
+	CHECK(last_frame == 3);
+	CHECK(released >= 4 && errors == 0); // キャッシュの参照は毎回返す
+	data->value = L"{\"schema\":1,\"elements\":[{\"type\":\"image\",\"file\":\"C:\\\\none.png\"}]}";
+	filters[0]->func_proc_video(&video);
+	filters[0]->func_proc_video(&video);
+	CHECK(errors == 1); // 読めないことは1回だけログに出す
+	errors = 0;
+	object.time = 0;
+	data->value = good;
 
 	// フィルタ効果: 明るさ 0 なら画像は変わらない
 	object.width = 320; object.height = 180;
@@ -284,7 +327,7 @@ int main(int argc, char** argv) {
 	SetWindowPos(client, nullptr, 0, 0, 1000, 800, SWP_NOZORDER);
 	pump(500);
 	HWND combo = GetDlgItem(client, 1001);
-	CHECK(SendMessageW(combo, CB_GETCOUNT, 0, 0) == 5);
+	CHECK(SendMessageW(combo, CB_GETCOUNT, 0, 0) == static_cast<LRESULT>(flare::builtin_presets().size()));
 	auto pick = [&](int i) {
 		SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
 		SendMessageW(client, WM_COMMAND, MAKEWPARAM(1001, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));

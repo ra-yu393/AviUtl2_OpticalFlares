@@ -14,23 +14,45 @@ struct FrameParams {
 	float rotation = 0.0f;       // 度
 	std::array<float, 3> tint{ 1, 1, 1 }; // sRGB の値
 	bool colorize = false;       // true: 要素の色を捨てて tint の色にする(明るさは残す)
+	float evolution = 0.0f;      // 進行。1 ごとに模様が入れ替わる
+	double time = 0.0;           // 秒。動画の要素の再生位置
 };
+
+// 読み込んだ画像・動画。要素の file と名前で結びつける
+struct MediaInfo {
+	std::string file;
+	double start = 0, speed = 1; // 動画の再生位置の決め方(要素ごとに違うと別の画像になる)
+	float aspect = 1;            // 幅 / 高さ
+	bool linear = false;         // サンプルした値がすでにリニアか
+};
+// 要素に使う画像を探す。無ければ -1
+int find_media(const std::vector<MediaInfo>& media, const Element& e);
+// 要素の動画の開始位置と速さ
+void media_timing(const Element& e, double* start, double* speed);
 
 // GPU に送る1つの四角形。HLSL の入力(shaders.h の VSIn)と並びを合わせる
 struct Instance {
 	float pos[2], dir[2];      // 中心、向き(cos, sin)
 	float lmin[2], lmax[2];    // 四角形の範囲(要素の座標、ピクセル)
-	float type, chroma, stops, screen;
-	float p[8];                // 形ごとの値
+	float type, chroma, media, screen;    // media は画像の番号(CPU で使う。無ければ -1)
+	float arc, arc_feather, arc_rotation; // 円の範囲の半分(ラジアン、負なら全周)、ぼかし、向き
+	float spectrum;
+	float p[12];               // 形ごとの値
 	float color[4][4];         // 計算の色空間のリニア × 明るさ、位置
 };
-static_assert(sizeof(Instance) == 36 * sizeof(float), "shaders.h の VSIn と合わせる");
+static_assert(sizeof(Instance) == 44 * sizeof(float), "shaders.h の VSIn と合わせる");
 inline constexpr size_t kMaxInstances = 8192;
 
 // 描く形(Instance::type)
-enum class Shape : int { Glow = 0, Ray = 1, Ring = 2 };
+enum class Shape : int { Glow = 0, Ray, Ring, Iris, Bar, Hoop, Shimmer, Caustic, LensTexture, Image };
+// 形の種類ごとにピクセルシェーダーを分ける(重い模様の計算を、軽い形に混ぜない)
+enum class Family : int { Simple = 0, Pattern, Image, Count };
+inline Family family_of(float type) {
+	const int t = static_cast<int>(type);
+	return t == static_cast<int>(Shape::Image) ? Family::Image : t >= static_cast<int>(Shape::Hoop) ? Family::Pattern : Family::Simple;
+}
 
 // 要素の一覧を四角形の一覧にする。画面にかからないものは省く
-void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, std::vector<Instance>* out);
+void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out);
 
 } // namespace flare

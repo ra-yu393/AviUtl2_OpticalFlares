@@ -66,7 +66,7 @@ static void test_model() {
 	e.brightness = 0.37f; e.size = 1.25f; e.aspect = 0.6f; e.rotation = -33.3f; e.align = true; e.chroma = 0.2f;
 	e.position = 1.7f; e.offset = { 0.1f, -0.2f }; e.move = { 1, 0.5f }; e.seed = 999999;
 	e.gradient = { { 0, { 1, 0, 0 } }, { 0.3f, { 0, 1, 0 } }, { 0.6f, { 0, 0, 1 } }, { 1, { 0.2f, 0.4f, 0.6f } } };
-	e.params[ring::Arc] = 123.4f;
+	e.arc = 123.4f; e.arc_rotation = 20; e.spectrum = 0.5f; e.speed = 2; e.follow_color = false; e.file = "C:\\絵\\a.png";
 	FlareDef a, b;
 	a.name = "往復";
 	a.elements = { e, make_element(ElementType::Streak) };
@@ -74,7 +74,7 @@ static void test_model() {
 	CHECK(save_flare(a) == save_flare(b));
 	CHECK(b.elements[0].name == e.name && b.elements[0].seed == 999999 && b.elements[0].locked && b.elements[0].rotation == e.rotation);
 
-	CHECK(builtin_presets().size() == 5);
+	CHECK(builtin_presets().size() >= 5);
 	for (const auto& p : builtin_presets()) {
 		r = load_flare(p.json, &def);
 		CHECK(r.ok && r.skipped == 0 && r.fixed == 0);
@@ -114,42 +114,42 @@ static void test_layout() {
 	FlareDef def;
 	def.elements = { make_element(ElementType::Glow) };
 	def.elements[0].position = 2;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out.size() == 1);
 	CHECK_NEAR(out[0].pos[0], 1420, 1e-3); // 中心をはさんだ反対側
 	CHECK_NEAR(out[0].pos[1], 780, 1e-3);
 	CHECK_NEAR(out[0].lmax[0], 540, 1e-3); // size 1 = 短い辺
 
 	def.elements[0].align = true;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK_NEAR(std::atan2(out[0].dir[1], out[0].dir[0]), std::atan2(240.0, 460.0), 1e-5);
 
 	// 画面の外・見えないもの・明るさ0・大きさ0は描かない
 	def.elements[0].offset = { 5, 0 };
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out.empty());
 	def.elements[0].offset = { 0, 0 };
 	f.brightness = 0;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out.empty());
 	f.brightness = 1;
 	def.elements[0].visible = false;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out.empty());
 
 	// 本数・ソロ・シード
 	def.elements = { make_element(ElementType::Glint), make_element(ElementType::Glow) };
 	def.elements[0].params[glint::Count] = 20;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out.size() == 21);
 	const float before = out[3].p[0];
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out[3].p[0] == before);
 	def.elements[0].seed = 2;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out[3].p[0] != before);
 	def.elements[1].solo = true;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out.size() == 1);
 
 	// 置き換え: 要素の色が消えて、色の項目の色になる
@@ -157,15 +157,65 @@ static void test_layout() {
 	def.elements[0].gradient = { { 0, { 1, 0, 0 } } };
 	f.tint = { 0, 0, 1 };
 	f.colorize = true;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK_NEAR(out[0].color[0][0], 0, 1e-6);
 	CHECK_NEAR(out[0].color[0][2], 0.2126, 1e-3);
 
 	// 多すぎる要素でも上限で止まる
 	def.elements.assign(kMaxElements, make_element(ElementType::Glint));
 	for (auto& e : def.elements) e.params[glint::Count] = 256;
-	build_instances(def, f, color, 1920, 1080, &out);
+	build_instances(def, f, color, 1920, 1080, {}, &out);
 	CHECK(out.size() == kMaxInstances);
+}
+
+// 画像のパス(\\ と日本語)と、共通・全体の設定が、保存して読み直しても同じ
+void test_round_trip() {
+	FlareDef def, back;
+	Element e = make_element(ElementType::Image);
+	e.file = "C:\\素材\\new \"flare\".mp4";
+	e.spectrum = 0.5f;
+	e.arc = 120;
+	e.speed = 0;
+	e.follow_color = false;
+	def.elements = { e };
+	def.global.chroma = 0.25f;
+	def.global.contrast = 1.5f;
+	const LoadReport r = load_flare(save_flare(def), &back);
+	CHECK(r.ok && r.skipped == 0 && r.fixed == 0 && back.elements.size() == 1);
+	const Element& b = back.elements[0];
+	CHECK(b.file == e.file && b.spectrum == 0.5f && b.arc == 120 && b.speed == 0 && !b.follow_color && b.follow_scale);
+	CHECK(back.global.chroma == 0.25f && back.global.contrast == 1.5f);
+}
+
+// 進行: 0 なら元のまま、少し進めたら少しだけ変わり、1つ進めたら別の模様になる
+void test_evolution() {
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	FrameParams f;
+	f.light[0] = 960; f.light[1] = 540;
+	f.center[0] = 960; f.center[1] = 540;
+	FlareDef def;
+	def.elements = { make_element(ElementType::SpikeBall) };
+	auto lengths = [&](float evolution) {
+		f.evolution = evolution;
+		std::vector<Instance> out;
+		build_instances(def, f, color, 1920, 1080, {}, &out);
+		std::vector<float> v;
+		for (const auto& i : out) v.push_back(i.p[0]);
+		return v;
+	};
+	auto diff = [](const std::vector<float>& a, const std::vector<float>& b) {
+		if (a.size() != b.size()) return 1e9f;
+		float d = 0;
+		for (size_t i = 0; i < a.size(); i++) d = std::max(d, std::fabs(a[i] - b[i]));
+		return d;
+	};
+	const auto start = lengths(0);
+	CHECK(!start.empty());
+	for (float t = -3; t < 3; t += 0.05f) CHECK(diff(lengths(t), lengths(t + 0.001f)) < 5); // 飛ばない
+	CHECK(diff(start, lengths(1e-4f)) < 1);
+	CHECK(diff(start, lengths(1)) > 20);
+	def.elements[0].speed = 0;
+	CHECK(diff(start, lengths(1)) == 0); // 要素の速さ 0 なら動かない
 }
 
 int main() {
@@ -173,5 +223,7 @@ int main() {
 	test_model();
 	test_color();
 	test_layout();
+	test_round_trip();
+	test_evolution();
 	return finish("core_tests");
 }

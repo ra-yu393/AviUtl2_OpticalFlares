@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstddef>
 #include <plugin2.h>
+#include <filter2.h>
+#include <cache2.h>
 #include <logger2.h>
 
 #include "core/log.h"
@@ -35,6 +37,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
 
 EXTERN_C __declspec(dllexport) void InitializeLogger(LOG_HANDLE* logger) {
 	flare::log_set_handle(logger);
+}
+
+EXTERN_C __declspec(dllexport) void InitializeCache(CACHE_HANDLE* cache) {
+	flare::host::set_cache_handle(cache);
 }
 
 EXTERN_C __declspec(dllexport) bool InitializePlugin(DWORD version) {

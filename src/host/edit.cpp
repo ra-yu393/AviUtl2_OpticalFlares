@@ -137,7 +137,8 @@ bool read_focus_values(FocusValues* out) {
 		out->scene_w = info.width;
 		out->scene_h = info.height;
 	}
-	struct Ctx { FocusValues* out; int frame; } ctx{ out, info.frame };
+	const double fps = info.rate > 0 && info.scale > 0 ? static_cast<double>(info.rate) / info.scale : 60.0;
+	struct Ctx { FocusValues* out; int frame; double fps; } ctx{ out, info.frame, fps };
 	const bool ok = g_edit->call_read_section_param(&ctx, [](void* param, EDIT_SECTION* edit) {
 		auto& c = *static_cast<Ctx*>(param);
 		OBJECT_HANDLE obj = edit->get_focus_object();
@@ -167,6 +168,9 @@ bool read_focus_values(FocusValues* out) {
 		track(item::kBrightness, &s.brightness);
 		track(item::kScale, &s.scale);
 		track(item::kRotation, &s.rotation);
+		track(item::kEvolution, &s.evolution);
+		track(item::kEvolutionSpeed, &s.evolution_speed);
+		s.time = (f - lf.start) / c.fps;
 		const std::string color = text(item::kColor);
 		if (color.size() >= 6) {
 			const unsigned long code = std::strtoul(color.substr(0, 6).c_str(), nullptr, 16);

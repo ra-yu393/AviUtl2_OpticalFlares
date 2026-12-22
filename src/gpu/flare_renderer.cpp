@@ -77,11 +77,16 @@ struct PostCB {
 	int size[4];
 	int opt[4];
 	float val[4];
+	float grade[4];
 	float to_work[3][4];
 	float from_work[3][4];
 	float luma[4];
 };
-static_assert(sizeof(PostCB) == 160, "shaders.h の PostCB と合わせる");
+struct ViewCB {
+	float view[4];
+	float srgb_to_work[3][4];
+};
+static_assert(sizeof(PostCB) == 176, "shaders.h の PostCB と合わせる");
 
 ComPtr<ID3DBlob> compile(const char* source, size_t length, const char* entry, const char* target, const D3D_SHADER_MACRO* defines = nullptr) {
 	ComPtr<ID3DBlob> code, errors;
@@ -176,27 +181,36 @@ bool FlareRenderer::init(ID3D11Device* device) {
 		if (code && FAILED(device_->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out))) code.Reset();
 		return code;
 	};
-	auto ps = [&](const char* src, size_t n, const char* entry, ComPtr<ID3D11PixelShader>& out) {
-		auto code = compile(src, n, entry, "ps_5_0");
+	auto ps = [&](const char* src, size_t n, const char* entry, ComPtr<ID3D11PixelShader>& out, const D3D_SHADER_MACRO* defines = nullptr) {
+		auto code = compile(src, n, entry, "ps_5_0", defines);
 		return code && SUCCEEDED(device_->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out));
 	};
 	auto cs = [&](const char* entry, ComPtr<ID3D11ComputeShader>& out, const D3D_SHADER_MACRO* defines = nullptr) {
 		auto code = compile(po, po_n, entry, "cs_5_0", defines);
 		return code && SUCCEEDED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out));
 	};
+	const ULONGLONG compile_start = GetTickCount64();
 	auto el_vs = vs(el, el_n, "vs_element", vs_element_);
-	if (!el_vs || !ps(el, el_n, "ps_element", ps_element_) || !vs(po, po_n, "vs_fullscreen", vs_fullscreen_) ||
+	const char* family_names[] = { "0", "1", "2" };
+	bool families = el_vs != nullptr;
+	for (int i = 0; i < static_cast<int>(Family::Count); i++) {
+		const D3D_SHADER_MACRO family[] = { { "FAMILY", family_names[i] }, { nullptr, nullptr } };
+		families = families && ps(el, el_n, "ps_element", ps_element_[i], family);
+	}
+	if (!families || !vs(po, po_n, "vs_fullscreen", vs_fullscreen_) ||
 		!ps(po, po_n, "ps_composite", ps_composite_) || !cs("cs_down", cs_down_) || !cs("cs_up", cs_up_) ||
 		!cs("cs_composite", cs_composite_) || !cs("cs_composite", cs_composite_unorm_, unorm)) {
 		FERR(L"シェーダーを用意できません");
 		return false;
 	}
+	FINFO(L"シェーダーのコンパイル: %llu ミリ秒", GetTickCount64() - compile_start);
 
-	D3D11_INPUT_ELEMENT_DESC il[9] = {};
-	for (UINT i = 0; i < 9; i++) {
+	constexpr UINT kInputs = sizeof(Instance) / 16;
+	D3D11_INPUT_ELEMENT_DESC il[kInputs] = {};
+	for (UINT i = 0; i < kInputs; i++) {
 		il[i] = { "INST", i, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, i * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 };
 	}
-	if (FAILED(device_->CreateInputLayout(il, 9, el_vs->GetBufferPointer(), el_vs->GetBufferSize(), &layout_))) {
+	if (FAILED(device_->CreateInputLayout(il, kInputs, el_vs->GetBufferPointer(), el_vs->GetBufferSize(), &layout_))) {
 		FERR(L"入力レイアウトを作れません");
 		return false;
 	}
@@ -205,7 +219,7 @@ bool FlareRenderer::init(ID3D11Device* device) {
 	bd.Usage = D3D11_USAGE_DYNAMIC;
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-	bd.ByteWidth = 16;
+	bd.ByteWidth = sizeof(ViewCB);
 	if (FAILED(device_->CreateBuffer(&bd, nullptr, &view_cb_))) return false;
 	bd.ByteWidth = sizeof(PostCB);
 	if (FAILED(device_->CreateBuffer(&bd, nullptr, &post_cb_))) return false;
@@ -244,6 +258,7 @@ bool FlareRenderer::init(ID3D11Device* device) {
 	if (!timer_.init(device_.Get())) {
 		FWARN(L"GPU時間の計測用クエリを作れません(計測なしで続けます)");
 	}
+	media_.init(device_.Get());
 	ready_ = true;
 	return true;
 }
@@ -296,7 +311,7 @@ bool FlareRenderer::plan_bloom() {
 	return n > 0;
 }
 
-bool FlareRenderer::draw_elements(ID3D11DeviceContext* ctx) {
+bool FlareRenderer::draw_elements(ID3D11DeviceContext* ctx, const ColorSetup& color) {
 	const float clear[4] = { 0, 0, 0, 0 };
 	ctx->ClearRenderTargetView(light_.rtv.Get(), clear);
 	if (instances_.empty()) return true;
@@ -317,8 +332,12 @@ bool FlareRenderer::draw_elements(ID3D11DeviceContext* ctx) {
 		}
 		instance_capacity_ = cap;
 	}
-	const float view[4] = { 1.0f / light_.w, 1.0f / light_.h, 0, 0 };
-	if (!upload(ctx, view_cb_.Get(), view, sizeof(view)) ||
+	ViewCB view = {};
+	view.view[0] = 1.0f / light_.w;
+	view.view[1] = 1.0f / light_.h;
+	for (size_t r = 0; r < 3; r++)
+		for (size_t c = 0; c < 3; c++) view.srgb_to_work[r][c] = color.srgb_to_work[r][c];
+	if (!upload(ctx, view_cb_.Get(), &view, sizeof(view)) ||
 		!upload(ctx, instance_vb_.Get(), instances_.data(), instances_.size() * sizeof(Instance))) return false;
 
 	const UINT stride = sizeof(Instance), offset = 0;
@@ -327,18 +346,28 @@ bool FlareRenderer::draw_elements(ID3D11DeviceContext* ctx) {
 	ctx->IASetVertexBuffers(0, 1, instance_vb_.GetAddressOf(), &stride, &offset);
 	ctx->VSSetShader(vs_element_.Get(), nullptr, 0);
 	ctx->VSSetConstantBuffers(0, 1, view_cb_.GetAddressOf());
-	ctx->PSSetShader(ps_element_.Get(), nullptr, 0);
+	ctx->PSSetConstantBuffers(0, 1, view_cb_.GetAddressOf());
+	ctx->PSSetSamplers(0, 1, sampler_.GetAddressOf());
 	set_output(ctx, light_.rtv.Get(), light_.w, light_.h);
 
-	// 並び順を守りながら、同じ合成モードが続くところをまとめて描く
+	// 並び順を守りながら、同じ合成モード・形の種類・画像が続くところをまとめて描く
 	const float bf[4] = { 0, 0, 0, 0 };
 	for (size_t i = 0; i < instances_.size();) {
+		const Instance& a = instances_[i];
+		const Family family = family_of(a.type);
 		size_t j = i + 1;
-		while (j < instances_.size() && instances_[j].screen == instances_[i].screen) j++;
-		ctx->OMSetBlendState(instances_[i].screen > 0.5f ? blend_screen_.Get() : blend_add_.Get(), bf, 0xffffffff);
+		while (j < instances_.size() && instances_[j].screen == a.screen && instances_[j].media == a.media && family_of(instances_[j].type) == family) j++;
+		ctx->PSSetShader(ps_element_[static_cast<int>(family)].Get(), nullptr, 0);
+		if (family == Family::Image) {
+			ID3D11ShaderResourceView* srv = media_.view(static_cast<int>(a.media));
+			ctx->PSSetShaderResources(0, 1, &srv);
+		}
+		ctx->OMSetBlendState(a.screen > 0.5f ? blend_screen_.Get() : blend_add_.Get(), bf, 0xffffffff);
 		ctx->DrawInstanced(4, static_cast<UINT>(j - i), 0, static_cast<UINT>(i));
 		i = j;
 	}
+	ID3D11ShaderResourceView* no_srv = nullptr;
+	ctx->PSSetShaderResources(0, 1, &no_srv);
 	ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	return true;
 }
@@ -433,7 +462,7 @@ bool FlareRenderer::ensure_source_copy(const D3D11_TEXTURE2D_DESC& desc) {
 	return true;
 }
 
-bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const ColorSetup& color, bool bloom, const wchar_t** path) {
+bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const Global& global, const ColorSetup& color, bool bloom, const wchar_t** path) {
 	const DXGI_FORMAT vf = view_format(desc.Format);
 	ID3D11ShaderResourceView* src = nullptr;
 	if (finish.output == OutputMode::OverSource) {
@@ -452,6 +481,9 @@ bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, co
 	cb.val[0] = finish.bloom;
 	cb.val[1] = finish.dither ? 1.0f : 0.0f;
 	cb.val[2] = color.srgb_curve ? 0.0f : color.gamma;
+	cb.val[3] = global.chroma;
+	cb.grade[0] = global.contrast;
+	cb.grade[1] = global.saturation;
 	for (int r = 0; r < 3; r++) {
 		for (int c = 0; c < 3; c++) {
 			cb.to_work[r][c] = color.to_work[static_cast<size_t>(r)][static_cast<size_t>(c)];
@@ -506,7 +538,7 @@ bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, co
 	return false;
 }
 
-bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, const wchar_t** path) {
+bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path) {
 	if (path) *path = L"なし";
 	if (!ready_ || !dst) return false;
 	D3D11_TEXTURE2D_DESC desc = {};
@@ -514,11 +546,11 @@ bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const
 	if (desc.SampleDesc.Count != 1 || !plan(static_cast<int>(desc.Width), static_cast<int>(desc.Height))) return false;
 
 	const ColorSetup color = make_color_setup(finish.input_space, finish.work_space);
-	build_instances(def, frame, color, light_.w, light_.h, &instances_);
-	if (!draw_elements(ctx)) return false;
+	build_instances(def, frame, color, light_.w, light_.h, media_.prepare(ctx, def, frame.time, media), &instances_);
+	if (!draw_elements(ctx, color)) return false;
 	// ブルームが作れなくても、光そのものは描く
 	const bool bloom = finish.bloom > 0 && !instances_.empty() && plan_bloom() && run_bloom(ctx, finish);
-	return composite(ctx, dst, desc, finish, color, bloom, path);
+	return composite(ctx, dst, desc, finish, def.global, color, bloom, path);
 }
 
 } // namespace flare

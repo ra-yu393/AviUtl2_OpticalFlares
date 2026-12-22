@@ -6,36 +6,46 @@
 
 namespace flare::shaders {
 
-// レンズ要素:四角形をインスタンス描画して、HDR の作業用テクスチャに加算する
+// レンズ要素:四角形をインスタンス描画して、HDR の作業用テクスチャに加算する。
+// FAMILY ごとに別のピクセルシェーダーになる(0=単純な形 1=模様 2=画像)。番号は flare/layout.h の Shape と同じ
 inline constexpr const char kElementHlsl[] = R"HLSL(
 #define GAUSS_EXTENT 2.5
+#define PI 3.14159265
+#ifndef FAMILY
+#define FAMILY 0
+#endif
 
 cbuffer ViewCB : register(b0) {
 	float4 view;   // 1/幅, 1/高さ, -, -
+	float4 to0, to1, to2;   // 画像の色: sRGB のリニア → 計算
 };
 
 struct VSIn {
 	float4 a0 : INST0;   // 中心 xy, 向き cos sin
 	float4 a1 : INST1;   // 四角形の範囲 min xy, max xy
-	float4 a2 : INST2;   // 形, 色収差, 色の数, スクリーン
-	float4 p0 : INST3;
-	float4 p1 : INST4;
-	float4 c0 : INST5;   // 色(rgb)と位置
-	float4 c1 : INST6;
-	float4 c2 : INST7;
-	float4 c3 : INST8;
+	float4 a2 : INST2;   // 形, 色収差, 画像の番号, スクリーン
+	float4 a3 : INST3;   // 円の範囲の半分(負なら全周), ぼかし, 向き, 虹色の量
+	float4 p0 : INST4;
+	float4 p1 : INST5;
+	float4 p2 : INST6;
+	float4 c0 : INST7;   // 色(rgb)と位置
+	float4 c1 : INST8;
+	float4 c2 : INST9;
+	float4 c3 : INST10;
 	uint vid : SV_VertexID;
 };
 struct VSOut {
 	float4 pos : SV_Position;
 	float2 l : TEXCOORD0;                    // 要素の座標(ピクセル)
 	nointerpolation float4 a2 : TEXCOORD1;
-	nointerpolation float4 p0 : TEXCOORD2;
-	nointerpolation float4 p1 : TEXCOORD3;
-	nointerpolation float4 c0 : TEXCOORD4;
-	nointerpolation float4 c1 : TEXCOORD5;
-	nointerpolation float4 c2 : TEXCOORD6;
-	nointerpolation float4 c3 : TEXCOORD7;
+	nointerpolation float4 a3 : TEXCOORD2;
+	nointerpolation float4 p0 : TEXCOORD3;
+	nointerpolation float4 p1 : TEXCOORD4;
+	nointerpolation float4 p2 : TEXCOORD5;
+	nointerpolation float4 c0 : TEXCOORD6;
+	nointerpolation float4 c1 : TEXCOORD7;
+	nointerpolation float4 c2 : TEXCOORD8;
+	nointerpolation float4 c3 : TEXCOORD9;
 };
 
 VSOut vs_element(VSIn i) {
@@ -46,8 +56,10 @@ VSOut vs_element(VSIn i) {
 	o.pos = float4(p.x * view.x * 2.0 - 1.0, 1.0 - p.y * view.y * 2.0, 0.0, 1.0);
 	o.l = l;
 	o.a2 = i.a2;
+	o.a3 = i.a3;
 	o.p0 = i.p0;
 	o.p1 = i.p1;
+	o.p2 = i.p2;
 	o.c0 = i.c0;
 	o.c1 = i.c1;
 	o.c2 = i.c2;
@@ -68,9 +80,49 @@ float angle_abs(float2 v) {
 	float s = t * t;
 	float r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * t + t;
 	r = a.y > a.x ? 1.57079633 - r : r;
-	return v.x < 0.0 ? 3.14159265 - r : r;
+	return v.x < 0.0 ? PI - r : r;
+}
+float angle_of(float2 v) { return v.y < 0.0 ? -angle_abs(v) : angle_abs(v); }
+
+// 円の範囲(Circular Completion)
+float arc_mask(float2 n, float4 a3) {
+	if (a3.x < 0.0) return 1.0;
+	float c = cos(a3.z), s = sin(a3.z);
+	float ang = angle_abs(float2(n.x * c + n.y * s, n.y * c - n.x * s));
+	return 1.0 - smoothstep(a3.x - a3.y * 0.5, a3.x + a3.y * 0.5, ang);
 }
 
+float hash2(float2 p) {
+	float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z);
+}
+float2 hash22(float2 p) { return float2(hash2(p), hash2(p + 57.31)); }
+float noise2(float2 p) {
+	float2 b = floor(p);
+	float2 f = p - b;
+	f = f * f * (3.0 - 2.0 * f);
+	return lerp(lerp(hash2(b), hash2(b + float2(1.0, 0.0)), f.x), lerp(hash2(b + float2(0.0, 1.0)), hash2(b + float2(1.0, 1.0)), f.x), f.y);
+}
+// 円周に沿った継ぎ目の無いノイズ。turn = 角度 / 2π、cells = 1周の山の数。
+// width = 1ピクセルが角度で何周分か。山がそれより細かくなる中心では平均の 0.5 に近づける
+float ring_noise(float turn, float cells, float evo, float seed, float width) {
+	float x = frac(turn) * cells;
+	float b = floor(x);
+	float f = x - b;
+	f = f * f * (3.0 - 2.0 * f);
+	float b1 = b + 1.0 >= cells ? 0.0 : b + 1.0;
+	float e = floor(evo);
+	float g = evo - e;
+	g = g * g * (3.0 - 2.0 * g);
+	float2 k0 = float2(b, e * 13.0 + seed);
+	float2 k1 = float2(b1, e * 13.0 + seed);
+	float n0 = lerp(hash2(k0), hash2(k1), f);
+	float n1 = lerp(hash2(k0 + float2(0.0, 13.0)), hash2(k1 + float2(0.0, 13.0)), f);
+	return lerp(0.5, lerp(n0, n1, g), saturate(1.5 - 1.5 * cells * width));
+}
+
+#if FAMILY == 0
 // 形の明るさ(x)と、グラデーションの位置(y)
 float2 shape(float2 l, VSOut i) {
 	float2 o = float2(0.0, 0.0);
@@ -79,7 +131,7 @@ float2 shape(float2 l, VSOut i) {
 		float2 n = l / i.p0.xy;
 		float r2 = dot(n, n);
 		float w = saturate(1.0 - r2);
-		o.x = pow(1.0 + r2 / (i.p0.z * i.p0.z), -i.p0.w) * w * w;
+		o.x = pow(1.0 + r2 / (i.p0.z * i.p0.z), -i.p0.w) * w * w * arc_mask(n, i.a3);
 		o.y = sqrt(r2);
 	} else if (i.a2.x < 1.5) {
 		// 光の線: p0 = 長さ, 太さ, 先細り, 減衰 / p1 = 両側か, 太さの下限
@@ -93,35 +145,199 @@ float2 shape(float2 l, VSOut i) {
 		float soft = sqrt(a * a + 0.0004) - 0.02;
 		o.x = gauss((l.y * l.y + back * back) / (s1 * s1)) * (s / s1) * exp(-i.p0.w * soft) * w * w;
 		o.y = a;
-	} else {
-		// Ring: p0 = 半径 xy, 平らな部分の半分, 内側のぼかし / p1 = 外側のぼかし, 角度の半分, 角度のぼかし, 全周か
+	} else if (i.a2.x < 2.5) {
+		// Ring: p0 = 半径 xy, 平らな部分の半分, 内側のぼかし / p1 = 外側のぼかし
 		float2 n = l / i.p0.xy;
-		float r = length(n);
-		float d = r - 1.0;
+		float d = length(n) - 1.0;
 		float e = max(abs(d) - i.p0.z, 0.0) / (d < 0.0 ? i.p0.w : i.p1.x);
-		o.x = gauss(e * e);
-		if (i.p1.w < 0.5) {
-			float ang = angle_abs(n);
-			o.x *= 1.0 - smoothstep(i.p1.y - i.p1.z * 0.5, i.p1.y + i.p1.z * 0.5, ang);
-		}
+		o.x = gauss(e * e) * arc_mask(n, i.a3);
 		float inner = i.p0.z + i.p0.w * GAUSS_EXTENT;
 		float outer = i.p0.z + i.p1.x * GAUSS_EXTENT;
 		o.y = saturate((d + inner) / (inner + outer));
+	} else if (i.a2.x < 3.5) {
+		// 絞りの形: p0 = 半径 xy, 角の数, 辺の傾き / p1 = 丸み, ふちのぼかし, 塗り, ふちへの偏り / p2 = 線の明るさ, 線の太さ, むら, シード
+		float2 n = l / i.p0.xy;
+		float r = length(n);
+		float seg = 2.0 * PI / i.p0.z;
+		float a = angle_abs(n);
+		// 絶対値の角度で折り返せるように、頂点を +X に置く
+		a = abs(a - seg * floor(a / seg + 0.5));
+		float f = lerp(r * (cos(a) + sin(a) * i.p0.w), r, i.p1.x);   // 中心 0、ふち 1
+		float edge = 1.0 - smoothstep(1.0 - i.p1.y, 1.0 + i.p1.y, f);
+		float s = saturate(f);
+		float fill = i.p1.z * lerp(1.0, s * s * s, i.p1.w);
+		float d = (f - 1.0 + i.p2.y * 1.5) / i.p2.y;
+		float v = fill + i.p2.x * gauss(d * d);
+		// むら: ガラスの同心円の跡と、コーティングの濃淡
+		float rings = noise2(float2(r * 26.0, i.p2.w));
+		float cloud = noise2(n * 2.7 + i.p2.w) * 0.65 + noise2(n * 7.1 + i.p2.w) * 0.35;
+		v *= lerp(1.0, 0.35 + 1.3 * (rings * 0.45 + cloud * 0.55), i.p2.z);
+		o.x = v * edge * arc_mask(n, i.a3);
+		o.y = s;
+	} else {
+		// 帯: p0 = 長さの半分, 太さの半分, 端のぼかし, 横のぼかし
+		float2 n = abs(l) / i.p0.xy;
+		o.x = (1.0 - smoothstep(1.0 - i.p0.z, 1.0, n.x)) * (1.0 - smoothstep(1.0 - i.p0.w, 1.0, n.y));
+		o.y = saturate(n.x);
 	}
 	return o;
 }
+#endif
+
+// (MSVC は1つの文字列が約16KBまでなので、ここで分ける)
+)HLSL" R"HLSL(
+#if FAMILY == 1
+// レンズの模様。q = 模様の大きさを 1 とした画面の位置
+float lens_dust(float2 q, float seed) {
+	float v = 0.0;
+	float size = 0.16;
+	for (int k = 0; k < 3; k++) {
+		float2 g = q / size + seed + float(k) * 19.7;
+		float2 b = floor(g);
+		for (int j = 0; j < 9; j++) {
+			float2 c = b + float2(float(j % 3) - 1.0, float(j / 3) - 1.0);
+			float2 h = hash22(c);
+			float r = 0.05 + 0.4 * h.x * h.x * h.x;
+			float d = length(g - c - 0.5 - (hash22(c + 7.7) - 0.5) * 0.7) / r;
+			// ぼけた玉: うすい円と、少し明るいふち
+			float disc = (1.0 - smoothstep(0.75, 1.0, d)) * (0.45 + 0.55 * smoothstep(0.45, 0.85, d));
+			v += disc * h.y * h.y * h.y * h.y * (0.4 + 0.6 * (1.0 - h.x));
+		}
+		size *= 0.42;
+	}
+	return v;
+}
+float lens_scratch(float2 q, float seed, float px) {
+	float v = 0.0;
+	for (int k = 0; k < 4; k++) {
+		float t = (hash2(float2(float(k), seed)) - 0.5) * PI;
+		float c = cos(t), s = sin(t);
+		float2 u = float2(q.x * c + q.y * s, q.y * c - q.x * s);
+		float2 cell = float2(0.37, 0.09);
+		float2 b = floor(u / cell + seed);
+		float2 h = hash22(b + float(k) * 31.0);
+		float2 f = frac(u / cell + seed);
+		// 少し曲がった細い線。区画の端では消える
+		float y = (f.y - 0.2 - 0.6 * h.x - (f.x - 0.5) * (f.x - 0.5) * (hash2(b + 9.0) - 0.5) * 2.0) * cell.y;
+		float w = max(0.0011, px);
+		float ends = smoothstep(0.02, 0.3, f.x) * (1.0 - smoothstep(0.7, 0.98, f.x));
+		v += gauss(y * y / (w * w)) * (0.0011 / w) * ends * (h.y > 0.78 ? hash2(b + 5.0) : 0.0);
+	}
+	return v;
+}
+
+float2 shape(float2 l, VSOut i) {
+	float2 o = float2(0.0, 0.0);
+	float evo = i.p2.x;
+	float seed = i.p2.y;
+	if (i.a2.x > 7.5) {
+		// LensTexture: p0 = 光の位置 xy, 光の届く範囲, 模様の大きさ / p1 = ほこり, 傷, くもり, 回転
+		float2 d = (l - i.p0.xy) / i.p0.z;
+		float q2 = dot(d, d);
+		float lit = 1.0 / ((1.0 + q2) * sqrt(1.0 + q2));
+		float c = cos(i.p1.w), s = sin(i.p1.w);
+		float2 q = float2(l.x * c + l.y * s, l.y * c - l.x * s) / i.p0.w;
+		float v = 0.0;
+		if (i.p1.x > 0.0) v += i.p1.x * lens_dust(q, seed);
+		if (i.p1.y > 0.0) v += i.p1.y * lens_scratch(q, seed, 0.75 / i.p0.w);
+		if (i.p1.z > 0.0) {
+			float2 m = q * 3.0 + seed;
+			float n = noise2(m) * 0.5 + noise2(m * 2.3 + 3.1) * 0.3 + noise2(m * 5.7 + 9.2) * 0.2;
+			v += i.p1.z * 0.3 * n * n;
+		}
+		o.x = v * lit;
+		o.y = saturate(length(d) * 0.5);
+		return o;
+	}
+	float2 n = l / i.p0.xy;
+	float r = length(n);
+	float turn = angle_of(n) / (2.0 * PI);
+	float width = 1.0 / (2.0 * PI * max(r * i.p2.z, 0.5));
+	if (i.a2.x < 5.5) {
+		// Hoop: p0 = 半径 xy, 内側の幅, 外側の幅 / p1 = 線の細かさ, 濃淡, 長さのばらつき
+		float d = r - 1.0;
+		if (d < -i.p0.z || d > i.p0.w) return o;
+		float a = ring_noise(turn, i.p1.x, evo, seed, width) * 0.65 + ring_noise(turn, floor(i.p1.x * 0.31) + 3.0, evo, seed + 41.0, width) * 0.35;
+		float b = ring_noise(turn, i.p1.x, evo, seed + 77.0, width) * 0.5 + ring_noise(turn, floor(i.p1.x * 0.17) + 3.0, evo, seed + 113.0, width) * 0.5;
+		float reach = (d < 0.0 ? i.p0.z : i.p0.w) * (1.0 - i.p1.z * b);
+		float t = saturate(1.0 - abs(d) / reach);
+		float k = saturate(a * 1.6 - 0.3);
+		o.x = t * t * t * lerp(1.0, k * k * 2.4, i.p1.y) * arc_mask(n, i.a3);
+		o.y = saturate((d + i.p0.z) / (i.p0.z + i.p0.w));
+	} else if (i.a2.x < 6.5) {
+		// Shimmer: p0 = 半径 xy, 芯, 減衰 / p1 = 筋の細かさ, 濃淡, 細かい筋, 長さのばらつき
+		if (r >= 1.0) return o;
+		float a = ring_noise(turn, i.p1.x, evo, seed, width);
+		float b = ring_noise(turn, floor(i.p1.x * 2.3), evo * 1.3, seed + 41.0, width);
+		float c = ring_noise(turn, floor(i.p1.x * 6.1), evo * 1.7, seed + 77.0, width);
+		float m = lerp(a, a * 0.5 + b * 0.3 + c * 0.2, i.p1.z);
+		m = lerp(0.5, m, smoothstep(0.0, 0.12, r));   // 中心に筋が集まって見えないようにする
+		float k = saturate((m - 0.5) * 2.2 + 0.5);
+		float len = 1.0 - i.p1.w * (1.0 - ring_noise(turn, floor(i.p1.x * 0.7) + 2.0, evo, seed + 131.0, width));
+		float s = saturate(1.0 - r * r / (len * len));
+		o.x = pow(1.0 + r * r / (i.p0.z * i.p0.z), -i.p0.w) * s * s * lerp(1.0, k * k * 2.2, i.p1.y) * arc_mask(n, i.a3);
+		o.y = r;
+	} else {
+		// Caustic: p0 = 半径 xy, 曲がり, 片側への集まり / p1 = ふちの鋭さ, 内側への広がり, 細かい筋
+		// 光が折り重なる線(火線)は、線の片側で 1/√距離 で明るい。少しずつずれた線を4本重ねる
+		float v = 0.0;
+		float amp = 1.0;
+		for (int k = 0; k < 4; k++) {
+			float shift = i.p0.z * 0.3 * float(k) / (1.0 + 0.25 * float(k));
+			float d = (1.0 - shift * 1.35) - length(n - float2(shift, 0.0));   // 内側が正
+			float e = d / i.p1.x;
+			float inside = 1.0 / sqrt(1.0 + max(e, 0.0)) * exp(-max(d, 0.0) / (i.p1.y * 0.5));
+			float outside = gauss(min(e, 0.0) * min(e, 0.0) * 4.0);
+			v += amp * inside * outside;
+			amp *= 0.5;
+		}
+		float side = 0.5 + 0.5 * n.x / max(r, 1e-4);
+		side = lerp(1.0, pow(max(side, 1e-4), 1.0 + 5.0 * i.p0.w), i.p0.w > 0.0 ? 1.0 : 0.0);
+		float fine = ring_noise(turn, 90.0, evo, seed, width) * 0.6 + ring_noise(turn, 230.0, evo, seed + 41.0, width) * 0.4;
+		v *= side * lerp(1.0, 0.3 + 1.4 * fine, i.p1.z);
+		float w = saturate((1.1 - r) * 10.0);
+		o.x = v * w * smoothstep(0.0, 0.25, r) * arc_mask(n, i.a3);
+		o.y = saturate(r);
+	}
+	return o;
+}
+#endif
 
 float ease(float x, float a, float b) {
 	float t = saturate((x - a) / max(b - a, 1e-4));
 	return t * t * (3.0 - 2.0 * t);
+}
+float3 rainbow(float x) {
+	float3 w = max(1.0 - abs(x - float3(0.85, 0.5, 0.15)) / 0.45, 0.0);
+	return 2.4 * w * w * (3.0 - 2.0 * w);
 }
 float3 gradient(float x, VSOut i) {
 	float3 c = i.c0.rgb;
 	c = lerp(c, i.c1.rgb, ease(x, i.c0.w, i.c1.w));
 	c = lerp(c, i.c2.rgb, ease(x, i.c1.w, i.c2.w));
 	c = lerp(c, i.c3.rgb, ease(x, i.c2.w, i.c3.w));
-	return c;
+	return c * lerp(float3(1.0, 1.0, 1.0), rainbow(x), i.a3.w);
 }
+
+#if FAMILY == 2
+Texture2D<float4> media : register(t0);
+SamplerState lin_border : register(s0);
+// 画像: p0 = 大きさの半分 xy, 黒レベル, 値がリニアか
+float3 lit(float2 l, VSOut i) {
+	float2 n = l / i.p0.xy;
+	float4 t = media.Sample(lin_border, n * 0.5 + 0.5);
+	float3 c = max(t.rgb, 0.0);
+	if (i.p0.w < 0.5) c = c <= 0.04045 ? c / 12.92 : pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+	c = max(c - i.p0.z, 0.0) / (1.0 - i.p0.z) * t.a;
+	c = float3(dot(to0.xyz, c), dot(to1.xyz, c), dot(to2.xyz, c));
+	return c * gradient(saturate(length(n)), i) * arc_mask(n, i.a3);
+}
+#else
+float3 lit(float2 l, VSOut i) {
+	float2 g = shape(l, i);
+	return gradient(g.y, i) * g.x;
+}
+#endif
 
 float4 ps_element(VSOut i) : SV_Target {
 	float3 c;
@@ -132,14 +348,12 @@ float4 ps_element(VSOut i) : SV_Target {
 		for (int k = 0; k < 8; k++) {
 			float t = (float(k) - 3.5) / 3.5;   // -1(内)〜 1(外)
 			float3 w = max(1.0 - abs(t - float3(0.55, 0.0, -0.55)) / 0.7, 0.0);
-			float2 g = shape(i.l / (1.0 + i.a2.y * t), i);
-			c += gradient(g.y, i) * g.x * w;
+			c += lit(i.l / (1.0 + i.a2.y * t), i) * w;
 			total += w;
 		}
 		c /= total;
 	} else {
-		float2 g = shape(i.l, i);
-		c = gradient(g.y, i) * g.x;
+		c = lit(i.l, i);
 	}
 	// 計算の色空間によっては負の成分が出るが、足し合わせたあとで戻すのでそのまま残す
 	if (i.a2.w > 0.5) c = saturate(c);
@@ -153,7 +367,8 @@ cbuffer PostCB : register(b0) {
 	int4 size;       // 書く画像の幅・高さ / 読む画像の幅・高さ
 	int4 opt;        // 合成: 出力 0=黒背景 1=透明 2=元画像に合成, トーンマッピング, 出力が8bitか, ブルームありか
 	                 // 拡大: 小さい段を足すか
-	float4 val;      // 合成: ブルームの強さ, ディザ, べきのガンマ(0 なら sRGB の曲線), - / 拡大: この段の重み
+	float4 val;      // 合成: ブルームの強さ, ディザ, べきのガンマ(0 なら sRGB の曲線), 色収差 / 拡大: この段の重み
+	float4 grade;    // 合成: コントラスト, 彩度, -, -
 	float4 to0, to1, to2;        // 入力のリニア → 計算
 	float4 from0, from1, from2;  // 計算 → 入力のリニア
 	float4 luma;
@@ -239,10 +454,45 @@ float3 bspline(Texture2D<float4> t, float2 p, float2 inv) {
 		+ (tap(t, float2(h0.x, h1.y), inv) * g0.x + tap(t, h1, inv) * g1.x) * g1.y;
 }
 
+// p = 画面の位置(ピクセル)
+float3 light_at(float2 p) {
+	float3 c = tex0.SampleLevel(lin_border, p / float2(size.xy), 0.0).rgb;
+	if (opt.w != 0) c += bspline(tex2, p * 0.5, 1.0 / float2(size.zw)) * val.x;
+	return c;
+}
+
+// 要素を足し終えた光。レンズ全体の色収差・コントラスト・彩度を掛ける
+float3 final_light(int2 id) {
+	float2 p = float2(id) + 0.5;
+	float3 c;
+	if (val.w > 0.0) {
+		// 画面の中心から離れるほど、赤を外へ・青を内へずらす
+		float2 mid = float2(size.xy) * 0.5;
+		c = float3(0.0, 0.0, 0.0);
+		float3 total = float3(0.0, 0.0, 0.0);
+		for (int k = 0; k < 8; k++) {
+			float t = (float(k) - 3.5) / 3.5;
+			float3 w = max(1.0 - abs(t - float3(0.55, 0.0, -0.55)) / 0.7, 0.0);
+			c += light_at(mid + (p - mid) / (1.0 + val.w * 0.1 * t)) * w;
+			total += w;
+		}
+		c /= total;
+	} else {
+		c = tex0.Load(int3(id, 0)).rgb;
+		if (opt.w != 0) c += bspline(tex2, p * 0.5, 1.0 / float2(size.zw)) * val.x;
+	}
+	if (grade.x != 1.0) {
+		// 中間の明るさ(0.18)を保って、暗い光を沈める/持ち上げる
+		float l = max(dot(c, luma.xyz), 1e-7);
+		c *= pow(l / 0.18, grade.x - 1.0);
+	}
+	if (grade.y != 1.0) c = lerp(dot(c, luma.xyz).xxx, c, grade.y);
+	return c;
+}
+
 // 光(計算のリニア)と元画像(乗算済みの値)から、書き出す値を作る
 float4 composite(int2 id) {
-	float3 light = tex0.Load(int3(id, 0)).rgb;
-	if (opt.w != 0) light += bspline(tex2, (float2(id) + 0.5) * 0.5, 1.0 / float2(size.zw)) * val.x;
+	float3 light = final_light(id);
 
 	float4 b = float4(0.0, 0.0, 0.0, 0.0);
 	float3 e;

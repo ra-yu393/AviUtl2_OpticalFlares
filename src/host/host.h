@@ -5,6 +5,7 @@
 
 #include "../gpu/flare_renderer.h"
 
+struct CACHE_HANDLE;
 struct HOST_APP_TABLE;
 struct EDIT_HANDLE;
 struct EDIT_SECTION;
@@ -21,6 +22,10 @@ void log_device_info(ID3D11Device* device, const wchar_t* label);
 // 最後に描いたときの情報(画像のフォーマット・合成の方式・四角形の数など)をログに出す
 void log_render_info();
 
+// 画像・動画の要素の読み込み元(本体のキャッシュ)。ハンドルは InitializeCache で受け取る
+void set_cache_handle(CACHE_HANDLE* handle);
+MediaSource* media_source();
+
 // フィルタ(メディアオブジェクト・フィルタ効果)を登録する
 void register_filters(HOST_APP_TABLE* host);
 // フィルタ側のGPUリソースを捨てる(UninitializePlugin)
@@ -35,6 +40,8 @@ struct FlareSettings {
 	double brightness = 100, scale = 100, rotation = 0;
 	std::array<float, 3> tint{ 1, 1, 1 };
 	bool colorize = false;
+	double evolution = 0, evolution_speed = 0; // 100 で模様が1回入れ替わる。速さは1秒あたり
+	double time = 0;                           // オブジェクトの先頭からの秒
 	FinishParams finish;
 };
 // width x height の画像に描くときの値。zoom は縮小プレビュー用の倍率
@@ -42,6 +49,8 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 
 //--- 窓から行う編集(メインスレッドから呼ぶ) ---
 
+// JSON の最後に画像・動画の要素を足す。読めない JSON なら空を返す
+std::string add_media_element(const std::string& json, const std::wstring& file);
 // JSON を確かめて、読めなかった項目などをログに出す。読めなければ false
 bool check_json(const std::string& json);
 // JSON のフレアを、カーソル位置・ドラッグして離した位置に作る

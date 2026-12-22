@@ -92,6 +92,8 @@ struct FlareItems {
 	FILTER_ITEM_TRACK brightness{ item::kBrightness, 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 };
 	FILTER_ITEM_TRACK scale{ item::kScale, 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 };
 	FILTER_ITEM_TRACK rotation{ item::kRotation, 0.0, -3600.0, 3600.0, 0.1, nullptr, 0.1 };
+	FILTER_ITEM_TRACK evolution{ item::kEvolution, 0.0, -100000.0, 100000.0, 0.1, nullptr, 0.01 };
+	FILTER_ITEM_TRACK evolution_speed{ item::kEvolutionSpeed, 0.0, -1000.0, 1000.0, 0.1, L"止める", 0.2 };
 	FILTER_ITEM_COLOR color{ item::kColor, 0, PIXEL_RGBA::FROM_CODE(0xffffff) };
 	FILTER_ITEM_SELECT color_mode{ item::kColorMode, 0, item::kColorModeList };
 	FILTER_ITEM_SELECT output;
@@ -124,8 +126,8 @@ struct FlareItems {
 	FILTER_ITEM_HIDE_RULE hide_camera{ L"診断::カメラ情報", L"診断::ログ出力", FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
 	FILTER_ITEM_HIDE_RULE hide_gpu{ L"診断::GPU時間", L"診断::ログ出力", FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
 
-	void* items[34] = {
-		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &color, &color_mode, &output, &reset_basic,
+	void* items[36] = {
+		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &evolution, &evolution_speed, &color, &color_mode, &output, &reset_basic,
 		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
 		&group_flare, &data, &reset_flare,
@@ -349,6 +351,8 @@ FlareSettings settings_from(const FlareItems& it) {
 	s.brightness = it.brightness.value;
 	s.scale = it.scale.value;
 	s.rotation = it.rotation.value;
+	s.evolution = it.evolution.value;
+	s.evolution_speed = it.evolution_speed.value;
 	s.tint = { it.color.value.r / 255.0f, it.color.value.g / 255.0f, it.color.value.b / 255.0f };
 	s.colorize = it.color_mode.value == 1;
 	s.finish.output = static_cast<OutputMode>(it.output.value);
@@ -399,7 +403,8 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	RendererEntry* entry = renderer_for(device.Get());
 	if (!entry) return true;
 
-	const FlareSettings settings = settings_from(it);
+	FlareSettings settings = settings_from(it);
+	settings.time = video->object->time;
 	const FlarePtr flare = g_cache.get(it.data.value);
 	const FrameParams frame = make_frame(settings, w, h, w, h, 1.0f);
 
@@ -414,7 +419,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		StateGuard guard(ctx.Get());
 		FlareRenderer& r = entry->renderer;
 		if (measure) r.timer().begin(ctx.Get());
-		r.render(ctx.Get(), tex, *flare, frame, settings.finish, &path); // 失敗しても後ろの処理は止めない
+		r.render(ctx.Get(), tex, *flare, frame, settings.finish, media_source(), &path); // 失敗しても後ろの処理は止めない
 		if (measure) {
 			r.timer().end(ctx.Get());
 			r.timer().collect(ctx.Get());
@@ -469,9 +474,28 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 	f.brightness = static_cast<float>(s.brightness / 100.0);
 	f.scale = static_cast<float>(s.scale / 100.0);
 	f.rotation = static_cast<float>(s.rotation);
+	f.evolution = static_cast<float>((s.evolution + s.evolution_speed * s.time) / 100.0);
+	f.time = s.time;
 	f.tint = s.tint;
 	f.colorize = s.colorize;
 	return f;
+}
+
+std::string add_media_element(const std::string& json, const std::wstring& file) {
+	FlareDef def;
+	const LoadReport r = load_flare(json, &def);
+	log_report(r, def.elements.size());
+	if (!r.ok) return "";
+	if (def.elements.size() >= kMaxElements) {
+		FWARN(L"要素は %zu個までです", kMaxElements);
+		return "";
+	}
+	Element e = make_element(ElementType::Image);
+	e.file = wide_to_utf8(file.c_str());
+	const size_t slash = file.find_last_of(L"\\/");
+	e.name = wide_to_utf8(file.substr(slash == std::wstring::npos ? 0 : slash + 1).c_str());
+	def.elements.push_back(std::move(e));
+	return save_flare(def);
 }
 
 bool check_json(const std::string& json) {

@@ -11,8 +11,10 @@ add_library(LuminousFlare SHARED
 	src/flare/model.cpp
 	src/flare/presets.cpp
 	src/gpu/flare_renderer.cpp
+	src/gpu/media.cpp
 	src/gpu/state_guard.cpp
 	src/host/filters.cpp
+	src/host/media_cache.cpp
 	src/host/edit.cpp
 	src/window/main_window.cpp
 	src/window/preview.cpp
@@ -38,7 +40,7 @@ if(MSVC)
 	target_link_options(LuminousFlare PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 endif()
 
-target_link_libraries(LuminousFlare PRIVATE d3d11 dxgi d3dcompiler ole32 shell32 uuid user32 gdi32)
+target_link_libraries(LuminousFlare PRIVATE d3d11 dxgi d3dcompiler ole32 shell32 uuid user32 gdi32 comdlg32)
 
 # 試験(cmake -DFLARE_BUILD_TESTS=ON)。プラグインの利用には要らない
 option(FLARE_BUILD_TESTS "試験プログラムを作る" OFF)
@@ -46,7 +48,7 @@ if(FLARE_BUILD_TESTS)
 	enable_testing()
 	set(FLARE_CORE src/flare/color.cpp src/flare/json.cpp src/flare/layout.cpp src/flare/model.cpp src/flare/presets.cpp)
 	add_executable(core_tests tests/core_tests.cpp ${FLARE_CORE})
-	add_executable(render_tests tests/render_tests.cpp ${FLARE_CORE} src/core/log.cpp src/gpu/flare_renderer.cpp src/gpu/state_guard.cpp)
+	add_executable(render_tests tests/render_tests.cpp ${FLARE_CORE} src/core/log.cpp src/gpu/flare_renderer.cpp src/gpu/media.cpp src/gpu/state_guard.cpp)
 	foreach(t core_tests render_tests)
 		target_compile_features(${t} PRIVATE cxx_std_17)
 		target_include_directories(${t} PRIVATE src tests third_party/aviutl2_sdk/include/aviutl2_sdk)
@@ -55,7 +57,7 @@ if(FLARE_BUILD_TESTS)
 		target_link_libraries(${t} PRIVATE d3d11 dxgi d3dcompiler ole32 uuid user32)
 		add_test(NAME ${t} COMMAND ${t})
 	endforeach()
-	add_executable(host_tests tests/host_tests.cpp)
+	add_executable(host_tests tests/host_tests.cpp ${FLARE_CORE})
 	target_compile_features(host_tests PRIVATE cxx_std_17)
 	target_include_directories(host_tests PRIVATE src tests third_party/aviutl2_sdk/include/aviutl2_sdk)
 	target_compile_definitions(host_tests PRIVATE UNICODE _UNICODE NOMINMAX)

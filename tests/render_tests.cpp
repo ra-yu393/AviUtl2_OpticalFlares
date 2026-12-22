@@ -23,6 +23,7 @@ namespace {
 ComPtr<ID3D11Device> dev;
 ComPtr<ID3D11DeviceContext> ctx;
 FlareRenderer renderer;
+MediaSource* media = nullptr;
 
 struct Image {
 	int w = 0, h = 0;
@@ -92,7 +93,7 @@ Image draw(int w, int h, const FlareDef& def, const FrameParams& f, const Finish
 	CHECK(t != nullptr);
 	if (!t) return {};
 	const wchar_t* p = L"";
-	CHECK(renderer.render(ctx.Get(), t.Get(), def, f, fin, &p));
+	CHECK(renderer.render(ctx.Get(), t.Get(), def, f, fin, media, &p));
 	if (path) *path = p;
 	return read(t.Get());
 }
@@ -135,10 +136,14 @@ void test_passthrough() {
 	fin.bloom = 0.5f;
 	FrameParams f = frame_for(64, 48);
 	f.brightness = 0;
+	FlareDef d = preset(0);
+	d.global.contrast = 1.5f; // 全体の設定は光だけに掛かり、元画像を変えない
+	d.global.saturation = 0.2f;
+	d.global.chroma = 1;
 	for (int tm = 0; tm < 4; tm++) for (int sp = 0; sp < 4; sp++) {
 		fin.tonemap = static_cast<ToneMap>(tm);
 		fin.input_space = static_cast<InputSpace>(sp);
-		const Image im = draw(64, 48, preset(0), f, fin, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind, fill);
+		const Image im = draw(64, 48, d, f, fin, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind, fill);
 		bool same = true;
 		for (size_t i = 0; i < im.px.size(); i++) same = same && std::fabs(im.px[i] - std::lround(fill[i % 4] * 255) / 255.0f) < 1e-4f;
 		CHECK(same); // 明るさ0なら元画像と完全に同じ
@@ -300,7 +305,7 @@ void test_state_guard() {
 		StateGuard guard(ctx.Get());
 		FinishParams fin;
 		fin.bloom = 1;
-		CHECK(renderer.render(ctx.Get(), t.Get(), preset(0), frame_for(64, 64), fin, nullptr));
+		CHECK(renderer.render(ctx.Get(), t.Get(), preset(0), frame_for(64, 64), fin, nullptr, nullptr));
 	}
 	ComPtr<ID3D11RenderTargetView> got;
 	ctx->OMGetRenderTargets(1, &got, nullptr);
@@ -327,6 +332,92 @@ void test_state_guard() {
 	ctx->ClearState();
 }
 
+// 画像・動画の読み込み元の代わり。名前で中身を変える
+class FakeMedia : public MediaSource {
+public:
+	int reads = 0;
+	double last_time = 0;
+	bool read(const std::string& file, double time, int64_t have, const std::function<bool(const MediaFrame&)>& use) override {
+		last_time = time;
+		if (file == "missing") return false;
+		const int64_t index = file == "video" ? static_cast<int64_t>(time * 10) % 2 : 0;
+		if (index == have) return true;
+		reads++;
+		constexpr int w = 16, h = 8;
+		if (file == "yuy2") {
+			std::vector<uint8_t> px(w * h * 2);
+			for (size_t i = 0; i < px.size(); i += 4) { px[i] = px[i + 2] = 81; px[i + 1] = 90; px[i + 3] = 240; } // BT.601 の赤
+			return use({ px.data(), w, h, w * 2, DXGI_FORMAT_YUY2, index });
+		}
+		std::vector<uint8_t> px(w * h * 4);
+		for (size_t i = 0; i < px.size(); i += 4) {
+			px[i] = index ? 0 : 255; px[i + 1] = index ? 255 : 0; px[i + 2] = 0;
+			px[i + 3] = file == "clear" ? 0 : 255;
+		}
+		return use({ px.data(), w, h, w * 4, DXGI_FORMAT_R8G8B8A8_UNORM, index });
+	}
+};
+
+void test_media() {
+	FakeMedia fake;
+	media = &fake;
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	FrameParams f = frame_for(160, 90, 0.5f, 0.5f);
+	FlareDef d = single(ElementType::Image);
+	Element& e = d.elements[0];
+	const auto center = [&]() {
+		const Image im = draw(160, 90, d, f, fin);
+		CHECK(all_finite(im));
+		return std::vector<float>(im.at(80, 45), im.at(80, 45) + 4);
+	};
+	e.file = "image";
+	auto c = center();
+	CHECK(c[0] > 0.9f && c[1] < 0.05f);
+	center();
+	CHECK(fake.reads == 1); // 絵が同じなら送り直さない
+	e.file = "video";
+	c = center();
+	CHECK(c[0] > 0.9f);
+	f.time = 0.15;
+	c = center();
+	CHECK(c[1] > 0.9f && c[0] < 0.05f); // 時間で絵が進む
+	e.params[image::Start] = 2;
+	e.params[image::Speed] = 3;
+	center();
+	CHECK_NEAR(fake.last_time, 0.15 * 3 + 2, 1e-6);
+	e.file = "yuy2";
+	c = center();
+	CHECK(c[0] > 0.9f && c[1] < 0.05f && c[2] < 0.05f);
+	e.file = "clear";
+	CHECK(center()[0] == 0); // 透明な画像は光らない
+	e.file = "missing";
+	CHECK(center()[0] == 0); // 読めなくても描画は続く
+	d = single(ElementType::Iris);
+	d.elements[0].file = "image"; // 形の代わりに画像を使う
+	c = center();
+	CHECK(c[0] > 0.3f && c[1] < 0.05f);
+	media = nullptr;
+}
+
+// 進行を変えると模様が変わる要素
+void test_evolution() {
+	FinishParams fin;
+	fin.dither = false;
+	for (ElementType t : { ElementType::Glint, ElementType::Hoop, ElementType::Sparkle, ElementType::Shimmer, ElementType::SpikeBall, ElementType::Caustic }) {
+		FlareDef d = single(t);
+		FrameParams f = frame_for(320, 180, 0.5f, 0.5f);
+		const Image a = draw(320, 180, d, f, fin);
+		f.evolution = 0.002f;
+		const float near_diff = max_diff(a, draw(320, 180, d, f, fin));
+		f.evolution = 1;
+		const float far_diff = max_diff(a, draw(320, 180, d, f, fin));
+		std::printf("  進行 %s: 0.002 で %.3f / 1 で %.3f\n", type_desc(t).key, near_diff, far_diff);
+		CHECK(near_diff < 0.1f && far_diff > near_diff * 2 && far_diff > 0.02f);
+	}
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -347,7 +438,7 @@ int main(int argc, char** argv) {
 		for (int t = 0; t < static_cast<int>(ElementType::Count); t++) {
 			FlareDef d = single(static_cast<ElementType>(t));
 			d.elements[0].chroma = 0.3f;
-			if (t == static_cast<int>(ElementType::Ring)) d.elements[0].params[ring::Arc] = 200;
+			if (t == static_cast<int>(ElementType::Ring)) d.elements[0].arc = 200;
 			save_ppm(draw(480, 270, d, frame_for(480, 270, 0.5f, 0.5f), FinishParams{}, DXGI_FORMAT_R8G8B8A8_UNORM), std::string(argv[1]) + "/type" + std::to_string(t) + ".ppm");
 		}
 		return finish("render_tests(画像の書き出し)");
@@ -360,6 +451,8 @@ int main(int argc, char** argv) {
 	test_spaces();
 	test_extremes();
 	test_screen();
+	test_media();
+	test_evolution();
 	test_state_guard();
 	return finish("render_tests");
 }

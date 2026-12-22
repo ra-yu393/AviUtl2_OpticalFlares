@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 namespace flare {
 
@@ -35,8 +36,116 @@ const TypeDesc& type_desc(ElementType type) {
 			{ "thickness", "太さ", 0.02f, 0.0f, 1.0f },
 			{ "soft_in", "内側のぼかし", 0.03f, 0.0f, 1.0f },
 			{ "soft_out", "外側のぼかし", 0.03f, 0.0f, 1.0f },
-			{ "arc", "角度の範囲", 360.0f, 0.0f, 360.0f },
-			{ "arc_feather", "角度のぼかし", 40.0f, 0.0f, 180.0f },
+		} },
+		{ "multi_glint", "Multi-Glint", {
+			{ "points", "光点の数", 12, 1, 200, true },
+			{ "spread", "散らばり", 1.0f, 0.0f, 4.0f },
+			{ "count", "本数", 6, 1, 32, true },
+			{ "thickness", "太さ", 0.03f, 0.0002f, 0.5f },
+			{ "taper", "先細り", 1.2f, 0.0f, 4.0f },
+			{ "falloff", "減衰", 4.0f, 0.0f, 20.0f },
+			{ "size_random", "大きさのばらつき", 0.7f, 0.0f, 1.0f },
+			{ "bright_random", "明るさのばらつき", 0.6f, 0.0f, 1.0f },
+			{ "length_random", "長さのばらつき", 0.3f, 0.0f, 1.0f },
+			{ "hue_random", "色のばらつき", 0.0f, 0.0f, 1.0f },
+		} },
+		{ "hoop", "Hoop", {
+			{ "width_in", "内側の幅", 0.12f, 0.0f, 1.0f },
+			{ "width_out", "外側の幅", 0.2f, 0.0f, 2.0f },
+			{ "density", "線の細かさ", 220, 4, 1000, true },
+			{ "contrast", "線の濃淡", 0.8f, 0.0f, 1.0f },
+			{ "length_random", "長さのばらつき", 0.7f, 0.0f, 1.0f },
+		} },
+#define FLARE_IRIS_PARAMS(sides, round, star, soft, fill, edge, line, line_w, tex) \
+			{ "sides", "角の数", sides, 3, 16, true }, \
+			{ "roundness", "丸み", round, 0.0f, 1.0f }, \
+			{ "star", "星形", star, 0.0f, 1.0f }, \
+			{ "softness", "ふちのぼかし", soft, 0.0f, 1.0f }, \
+			{ "fill", "塗りの明るさ", fill, 0.0f, 4.0f }, \
+			{ "edge", "ふちへの偏り", edge, 0.0f, 1.0f }, \
+			{ "outline", "ふちの線の明るさ", line, 0.0f, 8.0f }, \
+			{ "outline_width", "ふちの線の太さ", line_w, 0.0f, 0.5f }, \
+			{ "texture", "むら", tex, 0.0f, 1.0f },
+		{ "iris", "Iris", {
+			FLARE_IRIS_PARAMS(7, 0.25f, 0.0f, 0.06f, 0.6f, 0.4f, 0.5f, 0.03f, 0.15f)
+		} },
+		{ "multi_iris", "Multi-Iris", {
+			FLARE_IRIS_PARAMS(7, 0.3f, 0.0f, 0.08f, 0.5f, 0.4f, 0.4f, 0.03f, 0.15f)
+			{ "count", "個数", 10, 1, 200, true },
+			{ "range", "光軸上の範囲", 2.4f, 0.0f, 8.0f },
+			{ "scatter", "光軸からのずれ", 0.0f, 0.0f, 1.0f },
+			{ "size_random", "大きさのばらつき", 0.7f, 0.0f, 1.0f },
+			{ "bright_random", "明るさのばらつき", 0.6f, 0.0f, 1.0f },
+			{ "rotation_random", "回転のばらつき", 0.0f, 0.0f, 1.0f },
+			{ "hue_random", "色のばらつき", 0.4f, 0.0f, 1.0f },
+		} },
+		{ "orbs", "Orbs", {
+			FLARE_IRIS_PARAMS(8, 1.0f, 0.0f, 0.15f, 0.5f, 0.5f, 0.3f, 0.05f, 0.2f)
+			{ "count", "個数", 80, 1, 1000, true },
+			{ "orb_size", "玉の大きさ", 0.06f, 0.001f, 1.0f },
+			{ "size_random", "大きさのばらつき", 0.7f, 0.0f, 1.0f },
+			{ "bright_random", "明るさのばらつき", 0.7f, 0.0f, 1.0f },
+			{ "hue_random", "色のばらつき", 0.15f, 0.0f, 1.0f },
+			{ "reach", "光の届く範囲", 0.5f, 0.01f, 4.0f },
+			{ "on_lens", "レンズに固定", 1.0f, 0.0f, 1.0f },
+		} },
+		{ "sparkle", "Sparkle", {
+			{ "count", "個数", 160, 1, 1000, true },
+			{ "inner", "内側の空き", 0.1f, 0.0f, 0.95f },
+			{ "length", "粒の長さ", 0.05f, 0.001f, 1.0f },
+			{ "thickness", "粒の太さ", 0.003f, 0.0002f, 0.2f },
+			{ "falloff", "減衰", 3.0f, 0.0f, 20.0f },
+			{ "length_random", "長さのばらつき", 0.7f, 0.0f, 1.0f },
+			{ "bright_random", "明るさのばらつき", 0.9f, 0.0f, 1.0f },
+		} },
+		{ "shimmer", "Shimmer", {
+			{ "core", "芯の大きさ", 0.15f, 0.001f, 1.0f },
+			{ "falloff", "減衰", 1.0f, 0.1f, 8.0f },
+			{ "density", "筋の細かさ", 24, 2, 400, true },
+			{ "contrast", "筋の濃淡", 0.7f, 0.0f, 1.0f },
+			{ "detail", "細かい筋の量", 0.5f, 0.0f, 1.0f },
+			{ "length_random", "長さのばらつき", 0.5f, 0.0f, 1.0f },
+		} },
+		{ "spike_ball", "Spike Ball", {
+			{ "count", "本数", 260, 1, 1500, true },
+			{ "inner", "内側の空き", 0.03f, 0.0f, 0.95f },
+			{ "thickness", "太さ", 0.006f, 0.0002f, 0.2f },
+			{ "taper", "先細り", 1.5f, 0.0f, 4.0f },
+			{ "falloff", "減衰", 2.5f, 0.0f, 20.0f },
+			{ "length_random", "長さのばらつき", 0.7f, 0.0f, 1.0f },
+			{ "bright_random", "明るさのばらつき", 0.7f, 0.0f, 1.0f },
+		} },
+		{ "caustic", "Caustic", {
+			{ "curve", "曲がり", 0.6f, 0.0f, 1.0f },
+			{ "focus", "片側への集まり", 0.5f, 0.0f, 1.0f },
+			{ "sharpness", "ふちの鋭さ", 0.8f, 0.0f, 1.0f },
+			{ "spread", "内側への広がり", 0.3f, 0.01f, 2.0f },
+			{ "detail", "細かい筋の量", 0.3f, 0.0f, 1.0f },
+		} },
+		{ "stripe", "Stripe", {
+			{ "count", "本数", 5, 1, 64, true },
+			{ "thickness", "太さ", 0.03f, 0.0002f, 1.0f },
+			{ "spacing", "間隔", 0.12f, 0.0f, 2.0f },
+			{ "soft_end", "端のぼかし", 0.8f, 0.0f, 1.0f },
+			{ "soft_side", "横のぼかし", 0.8f, 0.0f, 1.0f },
+			{ "width_random", "太さのばらつき", 0.3f, 0.0f, 1.0f },
+			{ "bright_random", "明るさのばらつき", 0.3f, 0.0f, 1.0f },
+		} },
+		{ "polygon", "Polygon", {
+			FLARE_IRIS_PARAMS(6, 0.0f, 0.0f, 0.01f, 0.0f, 0.0f, 1.0f, 0.02f, 0.0f)
+		} },
+#undef FLARE_IRIS_PARAMS
+		{ "lens_texture", "Lens Texture", {
+			{ "dust", "ほこり", 1.0f, 0.0f, 4.0f },
+			{ "scratch", "傷", 0.5f, 0.0f, 4.0f },
+			{ "smudge", "くもり", 0.4f, 0.0f, 4.0f },
+			{ "scale", "模様の大きさ", 1.0f, 0.1f, 8.0f },
+			{ "reach", "光の届く範囲", 0.5f, 0.01f, 4.0f },
+		} },
+		{ "image", "画像・動画", {
+			{ "black", "黒レベル", 0.0f, 0.0f, 0.95f },
+			{ "speed", "再生の速さ", 1.0f, 0.0f, 10.0f },
+			{ "start", "開始位置(秒)", 0.0f, 0.0f, 36000.0f },
 		} },
 	};
 	static_assert(sizeof(descs) / sizeof(descs[0]) == static_cast<size_t>(ElementType::Count), "種類の数");
@@ -49,6 +158,13 @@ Element make_element(ElementType type) {
 	e.type = type;
 	const auto& d = type_desc(type);
 	e.name = d.label;
+	switch (type) { // 1つだけ足したときに見やすい大きさ
+	case ElementType::Iris: case ElementType::Polygon: e.size = 0.25f; break;
+	case ElementType::MultiIris: e.size = 0.2f; break;
+	case ElementType::Caustic: e.size = 0.5f; break;
+	case ElementType::Orbs: e.size = 1.8f; break;
+	default: break;
+	}
 	for (size_t i = 0; i < d.params.size(); i++) e.params[i] = d.params[i].def;
 	return e;
 }
@@ -130,6 +246,17 @@ void read_gradient(const Value& v, const std::string& where, Reader& rd, std::ve
 	*out = std::move(stops);
 }
 
+// 全体の設定の名前と範囲
+struct GlobalDesc { const char* key; float Global::*field; float min, max; };
+constexpr GlobalDesc kGlobals[] = {
+	{ "brightness", &Global::brightness, 0, 100 },
+	{ "scale", &Global::scale, 0, 20 },
+	{ "aspect", &Global::aspect, 0.01f, 100 },
+	{ "contrast", &Global::contrast, 0.1f, 4 },
+	{ "saturation", &Global::saturation, 0, 4 },
+	{ "chroma", &Global::chroma, 0, 1 },
+};
+
 bool read_element(const Value& v, const std::string& where, Reader& rd, Element* out) {
 	if (!v.is_object()) { rd.skip(where + "(要素の形ではない)"); return false; }
 	const Value* t = v.find("type");
@@ -154,6 +281,15 @@ bool read_element(const Value& v, const std::string& where, Reader& rd, Element*
 		else if (key == "rotation") rd.number(val, w, -36000, 36000, &e.rotation);
 		else if (key == "align") rd.boolean(val, w, &e.align);
 		else if (key == "chroma") rd.number(val, w, 0, 1, &e.chroma);
+		else if (key == "spectrum") rd.number(val, w, 0, 1, &e.spectrum);
+		else if (key == "arc") rd.number(val, w, 0, 360, &e.arc);
+		else if (key == "arc_feather") rd.number(val, w, 0, 360, &e.arc_feather);
+		else if (key == "arc_rotation") rd.number(val, w, -36000, 36000, &e.arc_rotation);
+		else if (key == "speed") rd.number(val, w, -100, 100, &e.speed);
+		else if (key == "follow_brightness") rd.boolean(val, w, &e.follow_brightness);
+		else if (key == "follow_scale") rd.boolean(val, w, &e.follow_scale);
+		else if (key == "follow_color") rd.boolean(val, w, &e.follow_color);
+		else if (key == "file") rd.text(val, w, &e.file);
 		else if (key == "position") rd.number(val, w, -20, 20, &e.position);
 		else if (key == "offset") rd.pair(val, w, -20, 20, &e.offset);
 		else if (key == "move") rd.pair(val, w, -20, 20, &e.move);
@@ -172,6 +308,9 @@ bool read_element(const Value& v, const std::string& where, Reader& rd, Element*
 			if (!val.is_object()) { rd.fix(w); continue; }
 			const auto& desc = type_desc(e.type).params;
 			for (const auto& [pk, pv] : val.members()) {
+				// 0.1.0 では、円の範囲は Ring だけの項目だった
+				if (e.type == ElementType::Ring && pk == "arc") { rd.number(pv, w + "." + pk, 0, 360, &e.arc); continue; }
+				if (e.type == ElementType::Ring && pk == "arc_feather") { rd.number(pv, w + "." + pk, 0, 360, &e.arc_feather); continue; }
 				const auto it = std::find_if(desc.begin(), desc.end(), [&](const ParamDesc& d) { return pk == d.key; });
 				if (it == desc.end()) { rd.skip(w + "." + pk); continue; }
 				float& p = e.params[static_cast<size_t>(it - desc.begin())];
@@ -204,6 +343,14 @@ LoadReport load_flare(std::string_view text, FlareDef* out) {
 			rd.number(val, key, 1, 1000000, &v);
 			if (v > kSchemaVersion && r.notes.size() < 8) r.notes.push_back("新しい版で作られたデータです。分かる項目だけ読みます");
 		} else if (key == "name") rd.text(val, key, &def.name);
+		else if (key == "global") {
+			if (!val.is_object()) { rd.fix(key); continue; }
+			for (const auto& [gk, gv] : val.members()) {
+				const auto it = std::find_if(std::begin(kGlobals), std::end(kGlobals), [&](const GlobalDesc& d) { return gk == d.key; });
+				if (it == std::end(kGlobals)) rd.skip("global." + gk);
+				else rd.number(gv, "global." + gk, it->min, it->max, &(def.global.*(it->field)));
+			}
+		}
 		else rd.skip(key);
 	}
 	size_t index = 0;
@@ -222,7 +369,11 @@ std::string save_flare(const FlareDef& def) {
 	Value root = Value::object();
 	root.set("schema", kSchemaVersion);
 	root.set("name", def.name);
+	Value global = Value::object();
+	for (const GlobalDesc& d : kGlobals) global.set(d.key, static_cast<double>(def.global.*(d.field)));
+	root.set("global", std::move(global));
 	Value list = Value::array();
+	const Element base; // 初期値のままの項目は書かない(データを短くする)
 	for (const Element& e : def.elements) {
 		const TypeDesc& desc = type_desc(e.type);
 		Value v = Value::object();
@@ -234,19 +385,32 @@ std::string save_flare(const FlareDef& def) {
 		if (e.blend == BlendMode::Screen) v.set("blend", "screen");
 		v.set("brightness", static_cast<double>(e.brightness));
 		v.set("size", static_cast<double>(e.size));
-		v.set("aspect", static_cast<double>(e.aspect));
-		v.set("rotation", static_cast<double>(e.rotation));
-		v.set("align", e.align);
-		v.set("chroma", static_cast<double>(e.chroma));
-		v.set("position", static_cast<double>(e.position));
-		auto pair = [](const std::array<float, 2>& a) {
+		auto number = [&v](const char* key, float value, float def_value) {
+			if (value != def_value) v.set(key, static_cast<double>(value));
+		};
+		auto pair = [&v](const char* key, const std::array<float, 2>& a, const std::array<float, 2>& def_value) {
+			if (a == def_value) return;
 			Value p = Value::array();
 			p.push(static_cast<double>(a[0]));
 			p.push(static_cast<double>(a[1]));
-			return p;
+			v.set(key, std::move(p));
 		};
-		v.set("offset", pair(e.offset));
-		v.set("move", pair(e.move));
+		number("aspect", e.aspect, base.aspect);
+		number("rotation", e.rotation, base.rotation);
+		if (e.align) v.set("align", true);
+		number("chroma", e.chroma, base.chroma);
+		number("spectrum", e.spectrum, base.spectrum);
+		number("arc", e.arc, base.arc);
+		number("arc_feather", e.arc_feather, base.arc_feather);
+		number("arc_rotation", e.arc_rotation, base.arc_rotation);
+		number("speed", e.speed, base.speed);
+		number("position", e.position, base.position);
+		pair("offset", e.offset, base.offset);
+		pair("move", e.move, base.move);
+		if (!e.follow_brightness) v.set("follow_brightness", false);
+		if (!e.follow_scale) v.set("follow_scale", false);
+		if (!e.follow_color) v.set("follow_color", false);
+		if (!e.file.empty()) v.set("file", e.file);
 		v.set("seed", static_cast<double>(e.seed));
 		Value grad = Value::array();
 		for (const ColorStop& s : e.gradient) {
