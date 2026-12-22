@@ -486,12 +486,26 @@ int find_media(const std::vector<MediaInfo>& media, const Element& e) {
 void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out) {
 	out->clear();
 	if (!(frame.brightness > 0) || !(frame.scale > 0) || !(frame.unit > 0)) return;
-	Builder b{ frame, def.global, media, color, static_cast<float>(width), static_cast<float>(height), out };
-	b.tint_linear = b.work(frame.tint);
 	const bool solo = std::any_of(def.elements.begin(), def.elements.end(), [](const Element& e) { return e.visible && e.solo; });
-	for (const Element& e : def.elements) {
-		if (!e.visible || (solo && !e.solo) || !(e.brightness > 0)) continue;
-		b.element(e);
+	const auto draw = [&](const FrameParams& f) {
+		Builder b{ f, def.global, media, color, static_cast<float>(width), static_cast<float>(height), out };
+		b.tint_linear = b.work(f.tint);
+		for (const Element& e : def.elements) {
+			if (!e.visible || (solo && !e.solo) || !(e.brightness > 0)) continue;
+			b.element(e);
+		}
+	};
+	if (!frame.lights) { draw(frame); return; }
+	FrameParams f = frame;
+	f.lights.reset();
+	for (const LightSource& l : *frame.lights) {
+		if (!(l.brightness > 0) || !(l.scale > 0) || !std::isfinite(l.x) || !std::isfinite(l.y)) continue;
+		f.light[0] = l.x;
+		f.light[1] = l.y;
+		f.brightness = frame.brightness * l.brightness;
+		f.scale = frame.scale * l.scale;
+		for (size_t k = 0; k < 3; k++) f.tint[k] = frame.tint[k] * l.tint[k];
+		draw(f);
 	}
 }
 

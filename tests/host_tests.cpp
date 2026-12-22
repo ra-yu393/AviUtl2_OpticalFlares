@@ -70,7 +70,7 @@ EDIT_INFO info;
 EDIT_SECTION edit;
 
 void fill_edit() {
-	info.width = 1920; info.height = 1080; info.layer = 2; info.frame = 30;
+	info.width = 1920; info.height = 1080; info.layer = 2; info.frame = 30; info.layer_max = 2;
 	edit.info = &info;
 	edit.create_object_from_alias = [](LPCSTR alias, int, int, int) -> OBJECT_HANDLE {
 		last_alias = alias;
@@ -87,7 +87,7 @@ void fill_edit() {
 		return fake_object();
 	};
 	edit.count_object_effect = [](OBJECT_HANDLE, LPCWSTR n) { return wcscmp(n, FLARE_OBJECT_NAME) == 0 ? 1 : 0; };
-	edit.get_object_layer_frame = [](OBJECT_HANDLE) { return OBJECT_LAYER_FRAME{ 2, 0, 100 }; };
+	edit.get_object_layer_frame = [](OBJECT_HANDLE o) { return OBJECT_LAYER_FRAME{ o == edit.find_object(0, 0) ? 0 : o == edit.find_object(1, 0) ? 1 : 2, 0, 100 }; };
 	edit.get_object_item_value = [](OBJECT_HANDLE, LPCWSTR, LPCWSTR item) -> LPCSTR {
 		const auto it = values.find(item);
 		if (it == values.end()) return nullptr;
@@ -103,6 +103,11 @@ void fill_edit() {
 	edit.get_object_id = [](OBJECT_HANDLE) -> int64_t { return 42; };
 	edit.get_focus_object = []() -> OBJECT_HANDLE { return focused ? fake_object() : nullptr; };
 	edit.set_focus_object = [](OBJECT_HANDLE) { focused = true; listeners[EVENT_TYPE::CHANGE_FOCUS_OBJECT](nullptr); };
+	// レイヤー1 に「街の動画」、レイヤー2 に名前の無い図形
+	edit.find_object = [](int l, int) -> OBJECT_HANDLE { static int others[2]; return l < 2 ? &others[l] : l == 2 ? fake_object() : nullptr; };
+	edit.get_object_name = [](OBJECT_HANDLE o) -> LPCWSTR { return o == edit.find_object(0, 0) ? L"街の動画" : nullptr; };
+	edit.find_effect = [](OBJECT_HANDLE o, LPCWSTR) -> EFFECT_HANDLE { return o; };
+	edit.get_effect_name = [](EFFECT_HANDLE) -> LPCWSTR { return L"図形"; };
 	edit.get_mouse_layer_frame = [](int* l, int* f) { *l = 1; *f = 10; return true; };
 	edit.pos_to_layer_frame = [](int, int, int* l, int* f) { *l = 1; *f = 10; return true; };
 	edit.get_focus_object_section = []() { return 0; };
@@ -166,6 +171,25 @@ void make_image(int w, int h) {
 	d.SampleDesc.Count = 1;
 	d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
 	dev->CreateTexture2D(&d, nullptr, image.ReleaseAndGetAddressOf());
+}
+
+// 光源を探す元の絵(640x360、黒に白い四角。四角の中だけ不透明)
+ComPtr<ID3D11Texture2D> picture;
+std::wstring copied;
+float anchor_at[2] = {};
+ComPtr<ID3D11Texture2D> boxes(const std::vector<RECT>& list) {
+	std::vector<uint32_t> px(640 * 360);
+	for (const RECT& r : list) for (LONG y = r.top; y < r.bottom; y++) for (LONG x = r.left; x < r.right; x++) px[static_cast<size_t>(y * 640 + x)] = 0xffffffff;
+	D3D11_TEXTURE2D_DESC d = {};
+	d.Width = 640; d.Height = 360;
+	d.MipLevels = d.ArraySize = 1;
+	d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	d.SampleDesc.Count = 1;
+	d.BindFlags = D3D11_BIND_RENDER_TARGET; // 本体の画像は、そのままでは読めないかもしれない
+	const D3D11_SUBRESOURCE_DATA init = { px.data(), 640 * 4, 0 };
+	ComPtr<ID3D11Texture2D> t;
+	dev->CreateTexture2D(&d, &init, &t);
+	return t;
 }
 
 // 画像の1点(R)
@@ -303,7 +327,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"光源", L"画面外", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -314,6 +338,7 @@ int main(int argc, char** argv) {
 	static OBJECT_INFO object = {};
 	static ANCHOR_HANDLE anchor = {};
 	anchor.set_anchor_move_point = [](int, float, float, float, int, void (*)(ANCHOR_SECTION*)) { anchors++; };
+	anchor.set_anchor_move_point_param = [](int, float x, float y, float, int, void*, int, void (*)(ANCHOR_SECTION*)) { anchors++; anchor_at[0] = x; anchor_at[1] = y; };
 	anchor.set_anchor_line_color = [](float, float, float, float, float, float, int, PIXEL_RGBA) { anchors++; };
 	static FILTER_PROC_VIDEO video = {};
 	video.scene = &scene;
@@ -332,6 +357,98 @@ int main(int argc, char** argv) {
 	CHECK(pixel(639, 359) < 60);
 	CHECK(anchors == 3);
 	CHECK(errors == 0);
+
+	// 光源の種類
+	auto* source = find_item<FILTER_ITEM_SELECT>(filters[0], L"光源::種類");
+	auto* extra = find_item<FILTER_ITEM_SELECT>(filters[0], L"光源::追加の数");
+	auto* only = find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::描く光源");
+	auto* layer = find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::レイヤー");
+	const auto run = [&] { anchors = 0; CHECK(filters[0]->func_proc_video(&video)); };
+	extra->value = 1; // 2つめは (300, -200) なので、画面の右上の外。動かして確かめる
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::X2")->value = 200;
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::Y2")->value = 100;
+	run();
+	CHECK(pixel(220, 130) > 240 && pixel(520, 280) > 240 && anchors == 4);
+	only->value = 2;
+	run();
+	CHECK(pixel(220, 130) < 200 && pixel(520, 280) > 240);
+	only->value = 0;
+	extra->value = 0;
+
+	// オブジェクトに付ける: 自動なら、すぐ上のオブジェクト(レイヤー1 = 番号 0)
+	object.effect_layer = 2;
+	static OBJECT_IMAGE_PARAM target = {};
+	target.x = 100; target.y = 50; target.sx = target.sy = 1; target.alpha = 1;
+	video.get_image_object = [](int l, double) -> OBJECT_HANDLE { return l == 0 ? &target : nullptr; };
+	video.get_output_image_param = [](OBJECT_HANDLE o, double offset, OBJECT_IMAGE_PARAM* p, int size) {
+		OBJECT_IMAGE_PARAM v = target;
+		if (!o) { v = OBJECT_IMAGE_PARAM{}; v.sx = v.sy = v.sz = v.alpha = 1; }
+		else v.x += static_cast<float>(offset * 100); // 1秒に 100 動いている
+		std::memcpy(static_cast<void*>(p), &v, static_cast<size_t>(size));
+		return true;
+	};
+	source->value = 1;
+	run();
+	CHECK(pixel(420, 230) > 240 && pixel(220, 130) < 200 && anchors == 3);
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::遅れ(秒)")->value = 2;
+	run();
+	CHECK(pixel(220, 230) > 240 && pixel(420, 230) < 200);
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::遅れ(秒)")->value = 0;
+	target.rz = 90; // 回ると、ずれも一緒に回る
+	auto* shift = find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::Xのずれ");
+	shift->value = 80;
+	run();
+	CHECK(pixel(420, 310) > 240);
+	CHECK(std::fabs(anchor_at[0] - 100) < 0.01f && std::fabs(anchor_at[1] - 130) < 0.01f);
+	shift->value = 0;
+	layer->value = 2; // 何も無いレイヤー
+	run();
+	CHECK(pixel(420, 230) < 10);
+	layer->value = 0;
+	target.alpha = 0; // 透明なら消える
+	run();
+	CHECK(pixel(420, 230) < 10);
+	target.alpha = 1; target.rz = 0;
+
+	// 明るい部分: 下の絵の、白い四角を見つける
+	picture = boxes({ { 100, 100, 130, 130 }, { 480, 200, 510, 230 } });
+	video.get_framebuffer_texture2d = []() { framebuffer_reads++; return picture.Get(); };
+	source->value = 2;
+	run();
+	CHECK(pixel(115, 115) > 240 && pixel(495, 215) > 240 && pixel(320, 20) < 200 && anchors == 3);
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::最大数")->value = 1;
+	run();
+	CHECK((pixel(115, 115) > 240) != (pixel(495, 215) > 240));
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::最大数")->value = 8;
+
+	// 形の輪郭: レイヤーの絵を読む。番号を 0 と 1 のどちらから数える本体でも、同じ絵を読む
+	source->value = 3;
+	target.x = target.y = 0;
+	picture = boxes({ { 220, 120, 420, 240 } });
+	video.copy_image_resource = [](LPCWSTR, LPCWSTR src) { copied = src; return copied == L"layer:1+"; };
+	video.get_image_resource_texture2d = [](LPCWSTR) { return picture.Get(); };
+	run();
+	CHECK(copied == L"layer:1+" && pixel(320, 120) > 240 && pixel(320, 240) < 230); // 真上から始まる
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::輪郭の位置")->value = 50;
+	run();
+	CHECK(pixel(320, 240) > 240 && pixel(320, 120) < 230);
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::輪郭の位置")->value = 0;
+	source->value = 0;
+
+	// 画面の外で消える
+	auto* fade = find_item<FILTER_ITEM_TRACK>(filters[0], L"画面外::消えるまでの距離");
+	lx->value = -400;
+	run();
+	CHECK(pixel(5, 130) > 40);
+	fade->value = 10;
+	run();
+	CHECK(pixel(5, 130) == 0);
+	fade->value = 0;
+	lx->value = -100;
+	CHECK(errors == 0);
+	run();
+	framebuffer_reads = 0;
+	video.get_framebuffer_texture2d = []() { framebuffer_reads++; return image.Get(); };
 
 	// 壊れたデータでも描画は続き、理由が1回だけログに出る
 	const LPCWSTR good = data->value;
@@ -502,6 +619,46 @@ int main(int argc, char** argv) {
 	const double x2 = std::atof(values[L"基本::光源X"].c_str()), y2 = std::atof(values[L"基本::光源Y"].c_str());
 	std::printf("  光源 %.1f,%.1f → %.1f,%.1f\n", x1, y1, x2, y2);
 	CHECK(x2 - x1 > 100 && std::fabs((x2 - x1) - 2 * (y2 - y1)) < 5);
+	CHECK(errors == 0);
+
+	// 足した光源は、その点をつかんだときだけ動く
+	const auto num = [](const wchar_t* name) { return std::atof(values[name].c_str()); };
+	const auto screen = [](double x, double y) { return POINT{ static_cast<LONG>(291.5 + x * 551 / 1920), static_cast<LONG>(276.5 + y * 551 / 1920) }; };
+	values[L"光源::追加の数"] = utf8(L"1個");
+	values[L"光源::X2"] = "600.00"; values[L"光源::Y2"] = "300.00";
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	const POINT second = screen(600, 300);
+	drag(second.x, second.y, second.x - 100, second.y - 50);
+	CHECK(std::fabs(num(L"光源::X2") - (600 - 100 * 1920 / 551.0)) < 8 && std::fabs(num(L"光源::Y2") - (300 - 50 * 1920 / 551.0)) < 8);
+	CHECK(num(L"基本::光源X") == x2);
+
+	// 窓から光源の種類を変えると、オブジェクトの項目に書く
+	click(700, 116); // 「フレア全体の設定」
+	pump(300);
+	if (argc > 5) pump(std::atoi(argv[5]) * 1000);
+	click(860, 460); // 「種類」
+	pump(300);
+	if (argc > 7) pump(std::atoi(argv[7]) * 1000);
+	click(800, 530); // 3番目の「明るい部分」
+	pump(300);
+	std::printf("  種類: %s\n", values[L"光源::種類"].c_str());
+	CHECK(values[L"光源::種類"] == utf8(L"明るい部分"));
+	source->value = 2;
+	picture = boxes({ { 100, 100, 130, 130 }, { 480, 200, 510, 230 } });
+	video.get_framebuffer_texture2d = []() { return picture.Get(); };
+	filters[0]->func_proc_video(&video); // 本体が描くと、見つけた光源が窓にも出る
+	pump(500);
+	const POINT spot = screen(115 - 320, 115 - 180); // 大きさが同じなら、上のほうが先
+	drag(spot.x, spot.y, spot.x + 60, spot.y + 30);
+	CHECK(std::fabs(num(L"光源::Xのずれ") - 60 * 1920 / 551.0) < 8 && std::fabs(num(L"光源::Yのずれ") - 30 * 1920 / 551.0) < 8);
+	CHECK(num(L"基本::光源X") == x2);
+	if (argc > 6) pump(std::atoi(argv[6]) * 1000);
+	source->value = 0;
+	values.erase(L"光源::種類");
+	video.get_framebuffer_texture2d = []() { framebuffer_reads++; return image.Get(); };
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
 	CHECK(errors == 0);
 
 	// プレビューの背景を「現在のフレーム」にすると、フレアより下の絵を取る

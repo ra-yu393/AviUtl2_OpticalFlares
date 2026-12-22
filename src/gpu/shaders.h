@@ -550,4 +550,46 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
 }
 )HLSL";
 
+// 光源を探すために、画像を粗い升目に縮める。升目ごとに最大 16x16 点を読む
+inline constexpr char kGridHlsl[] = R"HLSL(
+cbuffer GridCB : register(b0) {
+	int4 size;   // 升目の幅・高さ / 画像の幅・高さ
+	int4 opt;    // 0=明るさ 1=不透明度
+};
+Texture2D<float4> source : register(t0);
+RWTexture2D<float4> grid : register(u0);
+
+float3 to_linear(float3 c) {
+	float3 lo = c / 12.92;
+	float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+	return c <= 0.04045 ? lo : hi;
+}
+
+[numthreads(8, 8, 1)]
+void cs_grid(uint3 id : SV_DispatchThreadID) {
+	int2 cell = int2(id.xy);
+	if (cell.x >= size.x || cell.y >= size.y) return;
+	int2 from = cell * size.zw / size.xy;
+	int2 span = max((cell + 1) * size.zw / size.xy - from, 1);
+	int2 n = min(span, 16);
+	float3 color = 0.0;
+	float sum = 0.0, sum2 = 0.0, alpha = 0.0;
+	[loop] for (int y = 0; y < n.y; y++) {
+		[loop] for (int x = 0; x < n.x; x++) {
+			float4 p = source.Load(int3(from + int2(x, y) * span / n, 0));
+			float3 c = to_linear(clamp(p.rgb, 0.0, 16.0));   // 乗算済みαなので、透けた所はその分だけ暗い
+			float top = max(c.r, max(c.g, c.b));
+			float v = 0.5 * (dot(c, float3(0.2126, 0.7152, 0.0722)) + top);   // 濃い色の光も見つける
+			color += c * v;
+			sum += v;
+			sum2 += v * v;
+			alpha += saturate(p.a);
+		}
+	}
+	// 明るい所ほど重くした平均。升目より小さい光も、暗くならずに残る
+	float value = opt.x == 1 ? alpha / (n.x * n.y) : sum2 / max(sum, 1e-6);
+	grid[cell] = float4(color / max(sum, 1e-6), value);
+}
+)HLSL";
+
 } // namespace flare::shaders

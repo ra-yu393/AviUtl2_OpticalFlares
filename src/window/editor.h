@@ -74,7 +74,8 @@ private:
 	void copy_selected();
 	void paste();
 	void drag_to_timeline(const std::string& json);
-	void set_point(bool center, double x, double y, bool done);
+	void set_point(int point, double x, double y, bool done);
+	void source_properties();
 	View make_view(const FlareDef& flare);
 
 	Graphics gfx_;
@@ -108,7 +109,8 @@ private:
 	bool background_wanted_ = false; // 取っている途中に、もう一度頼まれた
 	bool playing_ = false;
 	double play_time_ = 0;
-	int drag_point_ = 0;   // 1=光源 2=中心
+	int drag_point_ = -1;  // 動かしている点(host::FocusPoint)。無ければ -1
+	std::vector<host::LayerEntry> layers_; // 光源を付ける相手の候補
 	FlareDef trial_;       // 試し見しているプリセット
 	bool trying_ = false;
 	uint64_t trial_revision_ = 0;

@@ -199,14 +199,44 @@ bool read_focus_values(FocusValues* out) {
 		s.finish.bloom_radius = static_cast<float>(radius / 100.0);
 		s.finish.input_space = static_cast<InputSpace>(select(item::kInputSpace, item::kInputSpaceList, 0));
 		s.finish.work_space = static_cast<WorkSpace>(select(item::kWorkSpace, item::kWorkSpaceList, 0));
+		// 光源。値を読めない項目は、項目の初期値のまま
+		LightOptions& o = s.source;
+		o.kind = static_cast<LightKind>(select(item::kSource, item::kSourceList, 0));
+		o.extra_count = select(item::kExtraCount, item::kExtraCountList, 0);
+		for (int i = 0; i < item::kExtraMax; i++) {
+			track(item::kExtraX[i], &o.extra[i].x);
+			track(item::kExtraY[i], &o.extra[i].y);
+			track(item::kExtraBrightness[i], &o.extra[i].brightness);
+		}
+		double only = 0, layer = 0, fade = 0, weaken = 0, width = 20;
+		track(item::kOnly, &only);
+		track(item::kLayer, &layer);
+		track(item::kOffsetX, &o.offset_x);
+		track(item::kOffsetY, &o.offset_y);
+		track(item::kEdgeFade, &fade);
+		track(item::kEdgeWeaken, &weaken);
+		track(item::kEdgeWidth, &width);
+		o.only = static_cast<int>(only);
+		o.layer = static_cast<int>(layer);
+		o.edge = { static_cast<float>(fade / 100), static_cast<float>(weaken / 100), static_cast<float>(width / 100) };
+		if (o.kind == LightKind::Point) {
+			place_points(&s, c.out->scene_w, c.out->scene_h);
+		} else if (last_lights(c.out->object, &c.out->snapshot)) {
+			// 自動で決まる光源は、本体が最後に描いたときのものを使う
+			c.out->has_snapshot = true;
+			s.lights = c.out->snapshot.lights;
+		}
 		c.out->json = text(item::kData);
 		c.out->valid = true;
 	});
 	return ok && out->valid;
 }
 
-bool write_focus_point(bool center, double x, double y) {
-	struct P { const wchar_t *name_x, *name_y; double x, y; bool done; } p{ center ? item::kCenterX : item::kLightX, center ? item::kCenterY : item::kLightY, x, y, false };
+bool write_focus_point(int point, double x, double y) {
+	struct P { const wchar_t *name_x, *name_y; double x, y; bool done; } p{ item::kLightX, item::kLightY, x, y, false };
+	if (point == PointCenter) { p.name_x = item::kCenterX; p.name_y = item::kCenterY; }
+	else if (point == PointOffset) { p.name_x = item::kOffsetX; p.name_y = item::kOffsetY; }
+	else if (point >= PointExtra && point < PointExtra + item::kExtraMax) { p.name_x = item::kExtraX[point - PointExtra]; p.name_y = item::kExtraY[point - PointExtra]; }
 	const bool ok = g_edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* edit) {
 		auto& p = *static_cast<P*>(param);
 		OBJECT_HANDLE obj = edit->get_focus_object();
@@ -226,6 +256,44 @@ bool write_focus_point(bool center, double x, double y) {
 		p.done = edit->set_object_item_value(obj, eff, p.name_x, bx) && edit->set_object_item_value(obj, eff, p.name_y, by);
 	});
 	return ok && p.done;
+}
+
+bool write_focus_item(const wchar_t* name, const std::string& value, const std::string& fallback) {
+	struct P { const wchar_t* name; const std::string &value, &fallback; bool done; } p{ name, value, fallback, false };
+	const bool ok = g_edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* edit) {
+		auto& p = *static_cast<P*>(param);
+		OBJECT_HANDLE obj = edit->get_focus_object();
+		const wchar_t* eff = our_effect(edit, obj);
+		if (!eff) return;
+		p.done = edit->set_object_item_value(obj, eff, p.name, p.value.c_str()) || (!p.fallback.empty() && edit->set_object_item_value(obj, eff, p.name, p.fallback.c_str()));
+		if (!p.done) FERR(L"「%ls」に書き込めません", p.name);
+	});
+	if (!ok) FWARN(L"%ls", kBusy);
+	return ok && p.done;
+}
+
+std::vector<LayerEntry> list_layers() {
+	struct Ctx { std::vector<LayerEntry> list; EDIT_INFO info; } ctx;
+	ctx.info = EDIT_INFO{};
+	g_edit->get_edit_info(&ctx.info, sizeof(ctx.info));
+	g_edit->call_read_section_param(&ctx, [](void* param, EDIT_SECTION* edit) {
+		auto& c = *static_cast<Ctx*>(param);
+		const OBJECT_HANDLE self = edit->get_focus_object();
+		for (int layer = 0; layer <= std::min(c.info.layer_max, 999); layer++) {
+			OBJECT_HANDLE obj = edit->find_object(layer, c.info.frame);
+			if (!obj || obj == self) continue;
+			const OBJECT_LAYER_FRAME lf = edit->get_object_layer_frame(obj);
+			if (lf.layer != layer || c.info.frame < lf.start || c.info.frame > lf.end) continue;
+			LPCWSTR name = edit->get_object_name(obj);
+			if (!name || !*name) {
+				// 名前を付けていなければ、先頭のエフェクトの名前(「動画ファイル」など)
+				const EFFECT_HANDLE first = edit->find_effect ? edit->find_effect(obj, nullptr) : nullptr;
+				name = first ? edit->get_effect_name(first) : nullptr;
+			}
+			c.list.push_back({ layer, name ? wide_to_utf8(name) : std::string() });
+		}
+	});
+	return ctx.list;
 }
 
 } // namespace flare::host

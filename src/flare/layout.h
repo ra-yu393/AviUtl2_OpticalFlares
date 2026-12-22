@@ -1,12 +1,16 @@
 #pragma once
 #include "color.h"
 #include "model.h"
+#include "source.h"
+
+#include <optional>
 
 namespace flare {
 
 // フレームごとの値(トラックバーなど)。座標はピクセル、左上が原点
 struct FrameParams {
 	float light[2] = { 0, 0 };
+	std::optional<std::vector<LightSource>> lights; // あれば light の代わりに、この数だけ描く(空なら何も描かない)
 	float center[2] = { 0, 0 };  // 光軸の中心
 	float unit = 1080.0f;        // 要素の大きさの基準(ふつうは画面の短い辺)
 	float brightness = 1.0f;

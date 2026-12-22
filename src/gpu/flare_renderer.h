@@ -1,5 +1,6 @@
 #pragma once
 #include <d3d11.h>
+#include <d3dcommon.h>
 #include <wrl/client.h>
 #include <vector>
 
@@ -117,6 +118,10 @@ private:
 	GpuTimer timer_;
 };
 
+// 埋め込みのシェーダーをコンパイルする(同じものは1回だけ)。失敗したら理由をログに出して nullptr
+Microsoft::WRL::ComPtr<ID3DBlob> compile_shader(const char* source, size_t length, const char* entry, const char* target, const D3D_SHADER_MACRO* defines = nullptr);
+// TYPELESS をビュー用の型に直す
+DXGI_FORMAT view_format(DXGI_FORMAT format);
 // フォーマットの表示名(ログ用)
 const wchar_t* dxgi_format_name(DXGI_FORMAT format);
 

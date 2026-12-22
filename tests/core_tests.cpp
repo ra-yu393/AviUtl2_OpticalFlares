@@ -6,8 +6,12 @@
 #include "flare/layout.h"
 #include "flare/model.h"
 #include "flare/presets.h"
+#include <cstring>
+#include <cmath>
+#include "flare/source.h"
 #include "editor/library.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -428,7 +432,155 @@ static void test_library() {
 	fs::remove_all(dir2);
 }
 
+static SampleGrid blank_grid(int w, int h) { return { w, h, std::vector<float>(static_cast<size_t>(w * h) * 4) }; }
+static void set_cell(SampleGrid& g, int x, int y, float r, float gr, float b, float v) {
+	float* c = &g.cells[static_cast<size_t>(y * g.w + x) * 4];
+	c[0] = r; c[1] = gr; c[2] = b; c[3] = v;
+}
+static void fill_disc(SampleGrid& g, float cx, float cy, float r) { // 縁は1升でなめらかに変わる
+	for (int y = 0; y < g.h; y++) for (int x = 0; x < g.w; x++) {
+		const float v = std::clamp(r - std::hypot(x + 0.5f - cx, y + 0.5f - cy) + 0.5f, 0.0f, 1.0f);
+		if (v > 0) set_cell(g, x, y, v, v, v, v);
+	}
+}
+
+// 明るい部分から光源を作る
+static void test_spots() {
+	int w, h;
+	grid_size(1920, 1080, 128, &w, &h);
+	CHECK(h == 128 && w == 228);
+	grid_size(100, 50, 128, &w, &h);
+	CHECK(w == 100 && h == 50);
+	grid_size(30000, 100, 128, &w, &h);
+	CHECK(w == 1024 && h >= 1);
+	SampleGrid g = blank_grid(160, 90);
+	SpotParams p;
+	CHECK(find_spots(g, p).empty() && find_spots(SampleGrid{}, p).empty());
+	fill_disc(g, 40, 30, 6);
+	fill_disc(g, 120, 60, 3);
+	set_cell(g, 5, 80, 1, 0, 0, 1); // 赤い小さな点
+	auto v = find_spots(g, p);
+	CHECK(v.size() == 3);
+	CHECK(std::fabs(v[0].x - 0.25f) < 0.003f && std::fabs(v[0].y - 30 / 90.0f) < 0.005f && std::fabs(v[1].x - 0.75f) < 0.003f); // 大きい順
+	CHECK(v[0].brightness > 0.99f && v[0].scale == 1 && v[2].tint[1] == 1);
+	p.use_color = 1; p.use_size = 1;
+	v = find_spots(g, p);
+	CHECK(v[2].tint[0] > 0.999f && v[2].tint[1] < 0.01f && v[0].scale > v[1].scale * 1.5f && v[1].scale > v[2].scale);
+	p.max_count = 2;
+	CHECK(find_spots(g, p).size() == 2);
+	// 近いものは1つにまとめる
+	p = SpotParams{};
+	set_cell(g, 7, 80, 1, 0, 0, 1);
+	p.spacing = 0;
+	CHECK(find_spots(g, p).size() == 4);
+	p.spacing = 0.05f;
+	CHECK(find_spots(g, p).size() == 3);
+	// しきい値をまたぐとき、急に点かない
+	SampleGrid dim = blank_grid(32, 32);
+	const float level = std::pow((0.805f + 0.055f) / 1.055f, 2.4f); // sRGB で 0.805
+	set_cell(dim, 10, 10, level, level, level, level);
+	v = find_spots(dim, p);
+	CHECK(v.size() == 1 && v[0].brightness > 0 && v[0].brightness < 0.05f);
+	// 壊れた値・ノイズだらけでも止まらない
+	SampleGrid noise = blank_grid(256, 144);
+	for (int y = 0; y < 144; y += 2) for (int x = 0; x < 256; x += 2) set_cell(noise, x, y, NAN, INFINITY, -1, (x + y) % 6 ? 1.0f : NAN);
+	p.max_count = 1000;
+	for (const LightSource& l : find_spots(noise, p)) CHECK(std::isfinite(l.x) && std::isfinite(l.brightness) && std::isfinite(l.tint[0]));
+	CHECK(find_spots(noise, p).size() <= static_cast<size_t>(kMaxLights));
+}
+
+// 輪郭に沿って光源を並べる
+static void test_outline() {
+	SampleGrid g = blank_grid(200, 100);
+	OutlineParams p;
+	CHECK(along_outline(g, p).empty());
+	fill_disc(g, 60, 50, 30);
+	const auto at = [&](const LightSource& l) { return std::pair{ l.x * g.w, l.y * g.h }; };
+	p.count = 4; // 真上から時計回りに、上・右・下・左
+	auto v = along_outline(g, p);
+	CHECK(v.size() == 4);
+	const float want[4][2] = { { 60, 20 }, { 90, 50 }, { 60, 80 }, { 30, 50 } };
+	for (size_t i = 0; i < 4; i++) CHECK(std::hypot(at(v[i]).first - want[i][0], at(v[i]).second - want[i][1]) < 0.6f);
+	// 位置は1周で元に戻る。どこでも円の上にあり、進む量は一定
+	p.count = 1;
+	float lx = 0, ly = 0;
+	for (int i = 0; i <= 100; i++) {
+		p.position = i / 100.0f - 3;
+		const auto [x, y] = at(along_outline(g, p)[0]);
+		CHECK(std::fabs(std::hypot(x - 60, y - 50) - 30) < 0.4f);
+		if (i) CHECK(std::fabs(std::hypot(x - lx, y - ly) - 2 * 3.14159f * 30 / 100) < 0.15f);
+		lx = x; ly = y;
+	}
+	// 形が2つ: 長いほうだけ / 左から順にすべて
+	fill_disc(g, 150, 50, 15);
+	p.position = 0.02f; p.count = 3;
+	for (const auto& l : along_outline(g, p)) CHECK(at(l).first < 100);
+	p.all = true;
+	v = along_outline(g, p); // 長さは 2:1 なので、2つが左、1つが右
+	CHECK(at(v[0]).first < 100 && at(v[1]).first < 100 && at(v[2]).first > 130 && at(v[2]).second < 40);
+	// 画面いっぱいの形でも、端を回って閉じる
+	for (int y = 0; y < g.h; y++) for (int x = 0; x < g.w; x++) set_cell(g, x, y, 1, 1, 1, 1);
+	p = OutlineParams{};
+	p.count = 32;
+	for (const auto& l : along_outline(g, p)) CHECK(l.x > -0.01f && l.x < 1.01f && l.y > -0.02f && l.y < 1.02f);
+	// 斜めに触れ合う形・ノイズ・おかしな値でも、輪郭は閉じて有限
+	uint32_t noise = 1;
+	for (int y = 0; y < g.h; y++) for (int x = 0; x < g.w; x++) {
+		noise = noise * 1664525u + 1013904223u;
+		set_cell(g, x, y, 0, 0, 0, noise >> 31 ? 1.0f : (x % 17 ? 0.0f : NAN));
+	}
+	p.all = true;
+	p.position = INFINITY;
+	v = along_outline(g, p);
+	CHECK(v.size() == 32);
+	for (const auto& l : v) CHECK(std::isfinite(l.x) && std::isfinite(l.y));
+}
+
+static void test_edge() {
+	EdgeParams p;
+	CHECK(edge_factor(-5000, 50, 200, 100, p) == 1); // 初期値では何も変えない
+	p.fade = 0.5f;
+	CHECK(edge_factor(100, 50, 200, 100, p) == 1 && edge_factor(0, 50, 200, 100, p) == 1);
+	CHECK(std::fabs(edge_factor(-25, 50, 200, 100, p) - 0.5f) < 1e-4f && edge_factor(-50, 50, 200, 100, p) == 0 && edge_factor(300, 200, 200, 100, p) == 0);
+	p.fade = 0; p.weaken = 0.6f; p.width = 0.2f;
+	CHECK(edge_factor(100, 50, 200, 100, p) == 1 && std::fabs(edge_factor(0, 50, 200, 100, p) - 0.4f) < 1e-4f && std::fabs(edge_factor(190, 50, 200, 100, p) - 0.7f) < 1e-4f && std::fabs(edge_factor(900, 50, 200, 100, p) - 0.4f) < 1e-4f);
+	float x, y;
+	const Transform2D t = Transform2D::place(10, 20, 90, 2, 2);
+	t.apply(5, 0, &x, &y);
+	CHECK(std::fabs(x - 10) < 1e-4f && std::fabs(y - 30) < 1e-4f);
+	t.then(t.inverse()).apply(3, 4, &x, &y);
+	CHECK(std::fabs(x - 3) < 1e-4f && std::fabs(y - 4) < 1e-4f);
+	Transform2D::place(1, 2, 0, 0, 1).inverse().apply(3, 4, &x, &y);
+	CHECK(x == 3 && y == 4);
+}
+
+// 光源がいくつもあるときの四角形
+static void test_lights() {
+	FlareDef d;
+	d.elements = { make_element(ElementType::Glow) };
+	FrameParams f;
+	f.light[0] = 100; f.light[1] = 100; f.center[0] = 320; f.center[1] = 180; f.unit = 360;
+	const ColorSetup c = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	std::vector<Instance> one, many;
+	build_instances(d, f, c, 640, 360, {}, &one);
+	f.lights = std::vector<LightSource>(3);
+	for (LightSource& l : *f.lights) { l.x = 100; l.y = 100; }
+	(*f.lights)[1].x = 300; (*f.lights)[1].brightness = 0.5f; (*f.lights)[1].tint = { 1, 0, 0 };
+	(*f.lights)[2].brightness = 0;
+	build_instances(d, f, c, 640, 360, {}, &many);
+	CHECK(many.size() == one.size() * 2 && std::memcmp(&one[0], &many[0], sizeof(Instance)) == 0);
+	const Instance &a = many[0], &b = many[one.size()];
+	CHECK(b.pos[0] == 300 && std::fabs(b.color[0][0] - a.color[0][0] * 0.5f) < 1e-4f && std::fabs(b.color[0][1]) < 1e-5f);
+	f.lights->clear();
+	build_instances(d, f, c, 640, 360, {}, &many);
+	CHECK(many.empty());
+}
+
 int main() {
+	test_spots();
+	test_outline();
+	test_edge();
+	test_lights();
 	test_library_text();
 	test_library();
 	test_json();
