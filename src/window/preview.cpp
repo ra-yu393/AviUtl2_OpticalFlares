@@ -117,7 +117,7 @@ void Preview::render() {
 	const int w = static_cast<int>(desc.Width), h = static_cast<int>(desc.Height);
 	const float z = zoom(static_cast<float>(w), static_cast<float>(h));
 	renderer_.timer().begin(ctx_.Get());
-	renderer_.render(ctx_.Get(), back.Get(), flare_, host::make_frame(settings_, scene_w_, scene_h_, w, h, z), settings_.finish, nullptr);
+	renderer_.render(ctx_.Get(), back.Get(), flare_, host::make_frame(settings_, scene_w_, scene_h_, w, h, z), settings_.finish, host::media_source(), nullptr);
 	renderer_.timer().end(ctx_.Get());
 	renderer_.timer().collect(ctx_.Get());
 	last_gpu_ms_ = renderer_.timer().average_ms();

@@ -12,9 +12,13 @@ namespace flare {
 inline constexpr int kSchemaVersion = 1;
 inline constexpr size_t kMaxElements = 256;   // 1つのフレアの要素の数
 inline constexpr size_t kMaxStops = 4;        // グラデーションの色の数
-inline constexpr size_t kMaxTypeParams = 8;   // 種類ごとの項目の数
+inline constexpr size_t kMaxTypeParams = 20;  // 種類ごとの項目の数
 
-enum class ElementType : int { Glow = 0, Glint, Streak, Ring, Count };
+enum class ElementType : int {
+	Glow = 0, Glint, Streak, Ring,
+	MultiGlint, Hoop, Iris, MultiIris, Orbs, Sparkle, Shimmer, SpikeBall, Caustic, Stripe, Polygon, LensTexture, Image,
+	Count
+};
 enum class BlendMode : int { Add = 0, Screen };
 
 struct ColorStop {
@@ -40,7 +44,20 @@ const TypeDesc& type_desc(ElementType type);
 namespace glow { enum { Core, Falloff }; }
 namespace glint { enum { Count, Thickness, Taper, Falloff, LengthRandom, BrightRandom, AngleRandom }; }
 namespace streak { enum { Count, Thickness, Taper, Falloff, Spread, LengthRandom, BrightRandom }; }
-namespace ring { enum { Thickness, SoftIn, SoftOut, Arc, ArcFeather }; }
+namespace ring { enum { Thickness, SoftIn, SoftOut }; }
+namespace multi_glint { enum { Points, Spread, Count, Thickness, Taper, Falloff, SizeRandom, BrightRandom, LengthRandom, HueRandom }; }
+namespace hoop { enum { WidthIn, WidthOut, Density, Contrast, LengthRandom }; }
+// Iris と Polygon は同じ並び。MultiIris と Orbs は、形の項目(Sides〜Texture)の後ろに自分の項目を持つ
+namespace iris { enum { Sides, Roundness, Star, Softness, Fill, Edge, Outline, OutlineWidth, Texture, Own }; }
+namespace multi_iris { enum { Count = iris::Own, Range, Scatter, SizeRandom, BrightRandom, RotationRandom, HueRandom }; }
+namespace orbs { enum { Count = iris::Own, OrbSize, SizeRandom, BrightRandom, HueRandom, Reach, OnLens }; }
+namespace sparkle { enum { Count, Inner, Length, Thickness, Falloff, LengthRandom, BrightRandom }; }
+namespace shimmer { enum { Core, Falloff, Density, Contrast, Detail, LengthRandom }; }
+namespace spike_ball { enum { Count, Inner, Thickness, Taper, Falloff, LengthRandom, BrightRandom }; }
+namespace caustic { enum { Curve, Focus, Sharpness, Spread, Detail }; }
+namespace stripe { enum { Count, Thickness, Spacing, SoftEnd, SoftSide, WidthRandom, BrightRandom }; }
+namespace lens_texture { enum { Dust, Scratch, Smudge, Scale, Reach }; }
+namespace image { enum { Black, Speed, Start }; }
 
 struct Element {
 	ElementType type = ElementType::Glow;
@@ -54,10 +71,18 @@ struct Element {
 	float rotation = 0.0f;   // 度
 	bool align = false;      // 光軸の向きに合わせて回す
 	float chroma = 0.0f;     // 色収差(0〜1)
+	float spectrum = 0.0f;   // 虹色の量(0〜1)。グラデーションの位置に沿って色が変わる
+	float arc = 360.0f;      // 円のうち描く範囲(度)
+	float arc_feather = 40.0f;
+	float arc_rotation = 0.0f;
+	float speed = 1.0f;      // 全体の「進行」に対する速さ
 	float position = 0.0f;   // 光軸上の位置。0=光源 1=中心 2=中心をはさんだ反対側
 	std::array<float, 2> offset{ 0, 0 }; // 1 = 画面の短い辺
 	std::array<float, 2> move{ 1, 1 };   // 軸ごとの移動の倍率(アナモルフィック用)
+	// 全体の設定に従うか
+	bool follow_brightness = true, follow_scale = true, follow_color = true;
 	uint32_t seed = 1;
+	std::string file; // 画像・動画のパス。Image のほか、Iris・Polygon・MultiIris・Orbs でも形の代わりに使う
 	std::vector<ColorStop> gradient{ ColorStop{} }; // 1〜4色、位置の順
 	std::array<float, kMaxTypeParams> params{};
 };
@@ -65,8 +90,19 @@ struct Element {
 // 種類の初期値で作る
 Element make_element(ElementType type);
 
+// フレア全体の設定
+struct Global {
+	float brightness = 1.0f;
+	float scale = 1.0f;
+	float aspect = 1.0f;
+	float contrast = 1.0f;
+	float saturation = 1.0f;
+	float chroma = 0.0f; // レンズ全体の色収差(画面の端ほど強い)
+};
+
 struct FlareDef {
 	std::string name;
+	Global global;
 	std::vector<Element> elements;
 };
 

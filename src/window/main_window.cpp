@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <plugin2.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <iterator>
@@ -30,7 +31,7 @@ enum : UINT {
 	WM_APP_REGISTERED = WM_APP + 3,
 };
 enum : int {
-	IDC_SAMPLE = 1001, IDC_APPLY, IDC_CREATE, IDC_READ, IDC_INFO, IDC_CLEAR, IDC_JSON, IDC_LOG,
+	IDC_SAMPLE = 1001, IDC_APPLY, IDC_CREATE, IDC_READ, IDC_INFO, IDC_CLEAR, IDC_JSON, IDC_LOG, IDC_MEDIA,
 };
 enum : UINT_PTR { TIMER_REFRESH = 1, TIMER_STATUS = 2 };
 
@@ -39,6 +40,7 @@ const ButtonDef kButtons[] = {
 	{ IDC_APPLY, L"選択中のフレアに適用" },
 	{ IDC_CREATE, L"カーソル位置に作成" },
 	{ IDC_READ, L"選択中から読み込む" },
+	{ IDC_MEDIA, L"画像・動画を足す" },
 	{ IDC_INFO, L"描画の情報" },
 	{ IDC_CLEAR, L"ログを消す" },
 };
@@ -195,6 +197,25 @@ void read_from_focus() {
 	FINFO(L"選択中のフレアのデータを読み込みました(%zuバイト)", v.json.size());
 }
 
+// ファイルを選んで、下のデータの最後に画像・動画の要素を足す
+void add_media() {
+	wchar_t path[1024] = L"";
+	OPENFILENAMEW ofn = {};
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = GetAncestor(g.hwnd, GA_ROOT);
+	ofn.lpstrFilter = L"画像・動画\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.mp4;*.mov;*.avi;*.mkv;*.webm;*.wmv;*.m2ts;*.mts\0すべてのファイル\0*.*\0";
+	ofn.lpstrFile = path;
+	ofn.nMaxFile = static_cast<DWORD>(std::size(path));
+	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+	if (!GetOpenFileNameW(&ofn)) return;
+	const std::string json = host::add_media_element(json_text(), path);
+	if (json.empty()) return;
+	show_json(json);
+	g.preview.set_flare(json);
+	g.preview.render();
+	FINFO(L"画像・動画の要素を足しました: %ls", path);
+}
+
 void on_command(int id, int code) {
 	if (!g.registered) return;
 	if (id == IDC_SAMPLE && code == CBN_SELCHANGE) {
@@ -206,6 +227,7 @@ void on_command(int id, int code) {
 	case IDC_APPLY: host::apply_to_focus(json_text()); break;
 	case IDC_CREATE: host::create_at_cursor(json_text()); break;
 	case IDC_READ: read_from_focus(); break;
+	case IDC_MEDIA: add_media(); break;
 	case IDC_INFO: host::log_render_info(); break;
 	case IDC_CLEAR: SetWindowTextW(g.log, L""); break;
 	default: return;

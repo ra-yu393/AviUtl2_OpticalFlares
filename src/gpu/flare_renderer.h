@@ -6,6 +6,7 @@
 #include "../flare/color.h"
 #include "../flare/layout.h"
 #include "../flare/model.h"
+#include "media.h"
 
 namespace flare {
 
@@ -61,8 +62,8 @@ public:
 	bool init(ID3D11Device* device);
 	bool ready() const { return ready_; }
 
-	// dst に描く。path には合成の方式("CS/UAV" など)が入る
-	bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, const wchar_t** path);
+	// dst に描く。media は画像・動画の読み込み元(無ければ nullptr)。path には合成の方式("CS/UAV" など)が入る
+	bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path);
 
 	GpuTimer& timer() { return timer_; }
 	size_t instance_count() const { return instances_.size(); }
@@ -81,9 +82,9 @@ private:
 	bool make_target(Target* t, int w, int h, UINT bind);
 	bool plan(int width, int height);
 	bool plan_bloom();
-	bool draw_elements(ID3D11DeviceContext* ctx);
+	bool draw_elements(ID3D11DeviceContext* ctx, const ColorSetup& color);
 	bool run_bloom(ID3D11DeviceContext* ctx, const FinishParams& finish);
-	bool composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const ColorSetup& color, bool bloom, const wchar_t** path);
+	bool composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const Global& global, const ColorSetup& color, bool bloom, const wchar_t** path);
 	bool ensure_source_copy(const D3D11_TEXTURE2D_DESC& desc);
 	void set_output(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, int w, int h);
 	void dispatch(ID3D11DeviceContext* ctx, ID3D11ComputeShader* cs, ID3D11UnorderedAccessView* uav, ID3D11ShaderResourceView* const (&srvs)[3], int w, int h);
@@ -93,7 +94,7 @@ private:
 	bool ready_ = false;
 
 	ComPtr<ID3D11VertexShader> vs_element_, vs_fullscreen_;
-	ComPtr<ID3D11PixelShader> ps_element_, ps_composite_;
+	ComPtr<ID3D11PixelShader> ps_element_[static_cast<int>(Family::Count)], ps_composite_;
 	ComPtr<ID3D11ComputeShader> cs_down_, cs_up_, cs_composite_, cs_composite_unorm_;
 	ComPtr<ID3D11InputLayout> layout_;
 	ComPtr<ID3D11Buffer> view_cb_, post_cb_, instance_vb_;
@@ -112,6 +113,7 @@ private:
 	ComPtr<ID3D11ShaderResourceView> source_srv_;
 
 	std::vector<Instance> instances_;
+	MediaTextures media_;
 	GpuTimer timer_;
 };
 
