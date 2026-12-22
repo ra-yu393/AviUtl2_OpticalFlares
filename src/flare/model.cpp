@@ -169,6 +169,35 @@ Element make_element(ElementType type) {
 	return e;
 }
 
+const std::vector<FieldDesc<Element>>& common_fields() {
+	static const std::vector<FieldDesc<Element>> list = {
+		{ "brightness", "明るさ", &Element::brightness, 0, 1000 },
+		{ "size", "大きさ", &Element::size, 0, 20 },
+		{ "aspect", "縦横比", &Element::aspect, 0.01f, 100 },
+		{ "rotation", "回転", &Element::rotation, -36000, 36000 },
+		{ "position", "光軸上の位置", &Element::position, -20, 20 },
+		{ "chroma", "色収差", &Element::chroma, 0, 1 },
+		{ "spectrum", "虹色の量", &Element::spectrum, 0, 1 },
+		{ "arc", "描く範囲", &Element::arc, 0, 360 },
+		{ "arc_feather", "範囲のぼかし", &Element::arc_feather, 0, 360 },
+		{ "arc_rotation", "範囲の向き", &Element::arc_rotation, -36000, 36000 },
+		{ "speed", "進行の速さ", &Element::speed, -100, 100 },
+	};
+	return list;
+}
+
+const std::vector<FieldDesc<Global>>& global_fields() {
+	static const std::vector<FieldDesc<Global>> list = {
+		{ "brightness", "明るさ", &Global::brightness, 0, 100 },
+		{ "scale", "大きさ", &Global::scale, 0, 20 },
+		{ "aspect", "縦横比", &Global::aspect, 0.01f, 100 },
+		{ "contrast", "コントラスト", &Global::contrast, 0.1f, 4 },
+		{ "saturation", "彩度", &Global::saturation, 0, 4 },
+		{ "chroma", "レンズ全体の色収差", &Global::chroma, 0, 1 },
+	};
+	return list;
+}
+
 namespace {
 
 using json::Value;
@@ -246,17 +275,6 @@ void read_gradient(const Value& v, const std::string& where, Reader& rd, std::ve
 	*out = std::move(stops);
 }
 
-// 全体の設定の名前と範囲
-struct GlobalDesc { const char* key; float Global::*field; float min, max; };
-constexpr GlobalDesc kGlobals[] = {
-	{ "brightness", &Global::brightness, 0, 100 },
-	{ "scale", &Global::scale, 0, 20 },
-	{ "aspect", &Global::aspect, 0.01f, 100 },
-	{ "contrast", &Global::contrast, 0.1f, 4 },
-	{ "saturation", &Global::saturation, 0, 4 },
-	{ "chroma", &Global::chroma, 0, 1 },
-};
-
 bool read_element(const Value& v, const std::string& where, Reader& rd, Element* out) {
 	if (!v.is_object()) { rd.skip(where + "(要素の形ではない)"); return false; }
 	const Value* t = v.find("type");
@@ -271,32 +289,25 @@ bool read_element(const Value& v, const std::string& where, Reader& rd, Element*
 	for (const auto& [key, val] : v.members()) {
 		const std::string w = where + "." + key;
 		if (key == "type") continue;
+		const auto& fields = common_fields();
+		const auto field = std::find_if(fields.begin(), fields.end(), [&](const FieldDesc<Element>& d) { return key == d.key; });
+		if (field != fields.end()) rd.number(val, w, field->min, field->max, &(e.*(field->field)));
+		else if (key == "group") rd.text(val, w, &e.group);
 		else if (key == "name") rd.text(val, w, &e.name);
 		else if (key == "visible") rd.boolean(val, w, &e.visible);
 		else if (key == "solo") rd.boolean(val, w, &e.solo);
 		else if (key == "locked") rd.boolean(val, w, &e.locked);
-		else if (key == "brightness") rd.number(val, w, 0, 1000, &e.brightness);
-		else if (key == "size") rd.number(val, w, 0, 20, &e.size);
-		else if (key == "aspect") rd.number(val, w, 0.01f, 100, &e.aspect);
-		else if (key == "rotation") rd.number(val, w, -36000, 36000, &e.rotation);
 		else if (key == "align") rd.boolean(val, w, &e.align);
-		else if (key == "chroma") rd.number(val, w, 0, 1, &e.chroma);
-		else if (key == "spectrum") rd.number(val, w, 0, 1, &e.spectrum);
-		else if (key == "arc") rd.number(val, w, 0, 360, &e.arc);
-		else if (key == "arc_feather") rd.number(val, w, 0, 360, &e.arc_feather);
-		else if (key == "arc_rotation") rd.number(val, w, -36000, 36000, &e.arc_rotation);
-		else if (key == "speed") rd.number(val, w, -100, 100, &e.speed);
 		else if (key == "follow_brightness") rd.boolean(val, w, &e.follow_brightness);
 		else if (key == "follow_scale") rd.boolean(val, w, &e.follow_scale);
 		else if (key == "follow_color") rd.boolean(val, w, &e.follow_color);
 		else if (key == "file") rd.text(val, w, &e.file);
-		else if (key == "position") rd.number(val, w, -20, 20, &e.position);
-		else if (key == "offset") rd.pair(val, w, -20, 20, &e.offset);
-		else if (key == "move") rd.pair(val, w, -20, 20, &e.move);
+		else if (key == "offset") rd.pair(val, w, -kMaxOffset, kMaxOffset, &e.offset);
+		else if (key == "move") rd.pair(val, w, -kMaxOffset, kMaxOffset, &e.move);
 		else if (key == "gradient") read_gradient(val, w, rd, &e.gradient);
 		else if (key == "seed") {
 			float s = 1;
-			rd.number(val, w, 0, 999999, &s);
+			rd.number(val, w, 0, kMaxSeed, &s);
 			e.seed = static_cast<uint32_t>(s);
 		} else if (key == "blend") {
 			std::string b;
@@ -346,8 +357,9 @@ LoadReport load_flare(std::string_view text, FlareDef* out) {
 		else if (key == "global") {
 			if (!val.is_object()) { rd.fix(key); continue; }
 			for (const auto& [gk, gv] : val.members()) {
-				const auto it = std::find_if(std::begin(kGlobals), std::end(kGlobals), [&](const GlobalDesc& d) { return gk == d.key; });
-				if (it == std::end(kGlobals)) rd.skip("global." + gk);
+				const auto& fields = global_fields();
+				const auto it = std::find_if(fields.begin(), fields.end(), [&](const FieldDesc<Global>& d) { return gk == d.key; });
+				if (it == fields.end()) rd.skip("global." + gk);
 				else rd.number(gv, "global." + gk, it->min, it->max, &(def.global.*(it->field)));
 			}
 		}
@@ -370,7 +382,7 @@ std::string save_flare(const FlareDef& def) {
 	root.set("schema", kSchemaVersion);
 	root.set("name", def.name);
 	Value global = Value::object();
-	for (const GlobalDesc& d : kGlobals) global.set(d.key, static_cast<double>(def.global.*(d.field)));
+	for (const auto& d : global_fields()) global.set(d.key, static_cast<double>(def.global.*(d.field)));
 	root.set("global", std::move(global));
 	Value list = Value::array();
 	const Element base; // 初期値のままの項目は書かない(データを短くする)
@@ -379,15 +391,16 @@ std::string save_flare(const FlareDef& def) {
 		Value v = Value::object();
 		v.set("type", desc.key);
 		v.set("name", e.name);
+		if (!e.group.empty()) v.set("group", e.group);
 		if (!e.visible) v.set("visible", false);
 		if (e.solo) v.set("solo", true);
 		if (e.locked) v.set("locked", true);
 		if (e.blend == BlendMode::Screen) v.set("blend", "screen");
-		v.set("brightness", static_cast<double>(e.brightness));
-		v.set("size", static_cast<double>(e.size));
-		auto number = [&v](const char* key, float value, float def_value) {
-			if (value != def_value) v.set(key, static_cast<double>(value));
-		};
+		for (const auto& d : common_fields()) {
+			// 明るさと大きさは、種類ごとに初期値が違うので必ず書く
+			const bool always = d.field == &Element::brightness || d.field == &Element::size;
+			if (always || e.*(d.field) != base.*(d.field)) v.set(d.key, static_cast<double>(e.*(d.field)));
+		}
 		auto pair = [&v](const char* key, const std::array<float, 2>& a, const std::array<float, 2>& def_value) {
 			if (a == def_value) return;
 			Value p = Value::array();
@@ -395,16 +408,7 @@ std::string save_flare(const FlareDef& def) {
 			p.push(static_cast<double>(a[1]));
 			v.set(key, std::move(p));
 		};
-		number("aspect", e.aspect, base.aspect);
-		number("rotation", e.rotation, base.rotation);
 		if (e.align) v.set("align", true);
-		number("chroma", e.chroma, base.chroma);
-		number("spectrum", e.spectrum, base.spectrum);
-		number("arc", e.arc, base.arc);
-		number("arc_feather", e.arc_feather, base.arc_feather);
-		number("arc_rotation", e.arc_rotation, base.arc_rotation);
-		number("speed", e.speed, base.speed);
-		number("position", e.position, base.position);
 		pair("offset", e.offset, base.offset);
 		pair("move", e.move, base.move);
 		if (!e.follow_brightness) v.set("follow_brightness", false);

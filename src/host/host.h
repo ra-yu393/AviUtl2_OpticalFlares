@@ -2,10 +2,13 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <string>
+#include <vector>
 
 #include "../gpu/flare_renderer.h"
 
 struct CACHE_HANDLE;
+struct CONFIG_HANDLE;
+struct FILTER_PROC_VIDEO;
 struct HOST_APP_TABLE;
 struct EDIT_HANDLE;
 struct EDIT_SECTION;
@@ -25,6 +28,24 @@ void log_render_info();
 // 画像・動画の要素の読み込み元(本体のキャッシュ)。ハンドルは InitializeCache で受け取る
 void set_cache_handle(CACHE_HANDLE* handle);
 MediaSource* media_source();
+
+// 本体の設定(style.conf)。無い色は fallback を返す
+void set_config_handle(CONFIG_HANDLE* handle);
+COLORREF config_color(const char* key, COLORREF fallback);
+
+// CPU に置いた画像(sRGB の値、不透明)
+struct Picture {
+	int width = 0, height = 0;
+	std::vector<uint8_t> rgba;
+};
+// 現在のフレームの、フレアより下の絵を取る。object が 0 ならシーン全体の絵。
+// できあがったら notify に message を送る(wParam は取れたら 1)。中身は take_background で受け取る
+bool request_background(int64_t object, HWND notify, UINT message);
+bool take_background(Picture* out);
+// フィルタの描画から呼ぶ。頼まれているフレアなら、描く前の絵を写す
+void capture_background(FILTER_PROC_VIDEO* video, ID3D11Texture2D* image, bool is_object);
+// 画像ファイルを読む
+bool load_picture(const std::wstring& file, Picture* out);
 
 // フィルタ(メディアオブジェクト・フィルタ効果)を登録する
 void register_filters(HOST_APP_TABLE* host);
@@ -49,8 +70,6 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 
 //--- 窓から行う編集(メインスレッドから呼ぶ) ---
 
-// JSON の最後に画像・動画の要素を足す。読めない JSON なら空を返す
-std::string add_media_element(const std::string& json, const std::wstring& file);
 // JSON を確かめて、読めなかった項目などをログに出す。読めなければ false
 bool check_json(const std::string& json);
 // JSON のフレアを、カーソル位置・ドラッグして離した位置に作る
@@ -59,19 +78,24 @@ void create_at_screen_pos(POINT screen_pos, const std::string& json);
 // レイヤー編集の中から(メニュー・ファイルのドロップ)
 void create_from_menu(EDIT_SECTION* edit);
 void on_file_drop(EDIT_SECTION* edit, LPCWSTR file);
-// 選択中のフレアに JSON を入れる
-bool apply_to_focus(const std::string& json);
+// 選択中のフレアに JSON を入れる。選択中のものが object(オブジェクトID)でなければ何もしない
+enum class ApplyResult { Done, Busy, Lost };
+ApplyResult apply_to_focus(const std::string& json, int64_t object);
+bool read_text_file(const wchar_t* path, std::string* out);
+bool write_text_file(const wchar_t* path, const std::string& text);
 
 // 選択中のオブジェクトのフレアの値
 struct FocusValues {
 	bool valid = false;
 	bool is_object = false; // メディアオブジェクト(true)/フィルタ効果(false)
 	int layer = -1;
+	int64_t object = 0;     // オブジェクトID
 	int scene_w = 1920, scene_h = 1080;
 	FlareSettings settings;
 	std::string json;
 };
 bool read_focus_values(FocusValues* out);
-bool write_focus_light(double x, double y);
+// 光源の位置(center なら光軸の中心)を書く
+bool write_focus_point(bool center, double x, double y);
 
 } // namespace flare::host

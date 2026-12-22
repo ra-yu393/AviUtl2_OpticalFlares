@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
 
 namespace flare {
 
@@ -89,6 +92,15 @@ struct ViewCB {
 static_assert(sizeof(PostCB) == 176, "shaders.h の PostCB と合わせる");
 
 ComPtr<ID3DBlob> compile(const char* source, size_t length, const char* entry, const char* target, const D3D_SHADER_MACRO* defines = nullptr) {
+	// 1つのプロセスの中では1回だけコンパイルする(本体・窓・サムネイルで同じものを使う)
+	static std::mutex mutex;
+	static std::map<std::string, ComPtr<ID3DBlob>> cache;
+	std::string key = std::string(entry) + "/" + target;
+	for (const D3D_SHADER_MACRO* d = defines; d && d->Name; d++) key += std::string("/") + d->Name + "=" + d->Definition;
+	std::lock_guard<std::mutex> lock(mutex);
+	const auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+
 	ComPtr<ID3DBlob> code, errors;
 	UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS;
 	HRESULT hr = D3DCompile(source, length, "flare_embedded.hlsl", defines, nullptr, entry, target, flags, 0, &code, &errors);
@@ -97,6 +109,7 @@ ComPtr<ID3DBlob> compile(const char* source, size_t length, const char* entry, c
 		FERR(L"シェーダーのコンパイルに失敗: %hs (%hs) hr=0x%08X %ls", entry, target, static_cast<unsigned>(hr), msg.c_str());
 		return nullptr;
 	}
+	cache[key] = code;
 	return code;
 }
 

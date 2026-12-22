@@ -1,0 +1,51 @@
+#pragma once
+#include <imgui.h>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "../flare/model.h"
+
+// 編集ウィンドウの部品
+namespace flare::ui {
+
+// 項目の1行。数値かオン/オフのどちらか
+struct Row {
+	std::string key;   // コピーと貼り付けで対応を取る名前
+	std::string label;
+	float* number = nullptr;
+	bool* check = nullptr;
+	float def = 0, min = 0, max = 1; // check のときは def だけ使う(0/1)
+	bool integer = false;
+	const char* unit = "";
+};
+
+// 項目名を右クリックしたときのコピーと貼り付け
+struct PropertyClipboard {
+	bool has_value = false;
+	float value = 0;
+	std::string section;                 // コピーしたまとまりの名前
+	std::map<std::string, float> values;
+	std::vector<ColorStop> gradient;
+};
+
+// 項目名と入力欄を描く。値が変わったら true
+bool draw_row(const Row& row, PropertyClipboard* clip);
+// まとまりの見出し。右クリックで、まとめてコピー・貼り付け・初期値に戻す。開いていれば true
+// gradient は色のまとまりだけ。値が変わったら changed が true
+bool section_header(const char* label, bool default_open, std::vector<Row>& rows, std::vector<ColorStop>* gradient, PropertyClipboard* clip, bool* changed);
+// 1〜4色のグラデーション。selected は選んでいる色の番号
+bool gradient_editor(std::vector<ColorStop>* stops, int* selected);
+
+//--- 絵のボタン(文字の無いフォントでも出るように、線で描く) ---
+enum class Icon { Eye, Solo, Lock, Play, Stop, Reset, Arrow };
+bool icon_button(const char* id, Icon icon, bool on, const char* tip, float size);
+void draw_icon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 color, bool on);
+
+// マウスを載せたときの説明
+void tooltip(const char* text);
+// 次の部品が右端に収まるなら同じ行に置く
+void same_line_if_fits(float width);
+float button_width(const char* label);
+
+} // namespace flare::ui

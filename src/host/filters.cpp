@@ -406,6 +406,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	FlareSettings settings = settings_from(it);
 	settings.time = video->object->time;
 	const FlarePtr flare = g_cache.get(it.data.value);
+	capture_background(video, tex, is_object);
 	const FrameParams frame = make_frame(settings, w, h, w, h, 1.0f);
 
 	const bool diag = it.log_enable.value;
@@ -479,23 +480,6 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 	f.tint = s.tint;
 	f.colorize = s.colorize;
 	return f;
-}
-
-std::string add_media_element(const std::string& json, const std::wstring& file) {
-	FlareDef def;
-	const LoadReport r = load_flare(json, &def);
-	log_report(r, def.elements.size());
-	if (!r.ok) return "";
-	if (def.elements.size() >= kMaxElements) {
-		FWARN(L"要素は %zu個までです", kMaxElements);
-		return "";
-	}
-	Element e = make_element(ElementType::Image);
-	e.file = wide_to_utf8(file.c_str());
-	const size_t slash = file.find_last_of(L"\\/");
-	e.name = wide_to_utf8(file.substr(slash == std::wstring::npos ? 0 : slash + 1).c_str());
-	def.elements.push_back(std::move(e));
-	return save_flare(def);
 }
 
 bool check_json(const std::string& json) {

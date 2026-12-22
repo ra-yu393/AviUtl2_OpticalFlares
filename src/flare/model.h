@@ -62,6 +62,7 @@ namespace image { enum { Black, Speed, Start }; }
 struct Element {
 	ElementType type = ElementType::Glow;
 	std::string name;
+	std::string group; // 同じ名前が続く要素を、一覧で1つのまとまりとして扱う(空ならグループなし)
 	bool visible = true, solo = false, locked = false;
 	BlendMode blend = BlendMode::Add;
 
@@ -105,6 +106,18 @@ struct FlareDef {
 	Global global;
 	std::vector<Element> elements;
 };
+
+// 数値の項目の説明(要素に共通の項目・全体の設定)。初期値は make_element と Global{}
+template <class T> struct FieldDesc {
+	const char* key;
+	const char* label;
+	float T::*field;
+	float min, max;
+};
+const std::vector<FieldDesc<Element>>& common_fields();
+const std::vector<FieldDesc<Global>>& global_fields();
+inline constexpr float kMaxSeed = 999999;
+inline constexpr float kMaxOffset = 20; // offset・move の範囲(±)
 
 struct LoadReport {
 	bool ok = false;
