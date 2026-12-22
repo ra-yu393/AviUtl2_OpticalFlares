@@ -1,5 +1,6 @@
 // 作ったプラグイン(.aux2)を、にせものの本体に読み込ませて動かす試験
-// 使い方: host_tests <LuminousFlare.aux2> [窓の画像の保存先.bmp]
+// 使い方: host_tests <LuminousFlare.aux2> [窓を開いたままにする秒数]
+// 窓の試験は本物のマウスとキーの入力で動かすので、実行中はほかの操作をしないこと
 #include <windows.h>
 #include <d3d11_3.h>
 #include <wrl/client.h>
@@ -9,12 +10,16 @@
 #include <filter2.h>
 #include <logger2.h>
 #include <cache2.h>
+#include <config2.h>
 
 #include "check.h"
 #include "core/names.h"
+#include "flare/model.h"
 #include "flare/presets.h"
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -47,7 +52,11 @@ int errors = 0;
 int anchors = 0;
 void (*drop_handler)(EDIT_SECTION*, LPCWSTR) = nullptr;
 void (*menu_handler)(EDIT_SECTION*) = nullptr;
-std::vector<void (*)(void*)> listeners;
+std::map<EVENT_TYPE, void (*)(void*)> listeners;
+int writes = 0;      // 「データ」に書かれた回数
+bool playing = false; // 再生中は編集できない
+std::function<void()> render_scene;
+int framebuffer_reads = 0;
 
 // にせもののタイムライン: オブジェクトは1つだけ
 int object_storage = 0;
@@ -84,9 +93,15 @@ void fill_edit() {
 		returned = it->second;
 		return returned.c_str();
 	};
-	edit.set_object_item_value = [](OBJECT_HANDLE, LPCWSTR, LPCWSTR item, LPCSTR v) { values[item] = v; return true; };
+	edit.set_object_item_value = [](OBJECT_HANDLE, LPCWSTR, LPCWSTR item, LPCSTR v) {
+		values[item] = v;
+		if (!wcscmp(item, L"フレア::データ")) writes++;
+		listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+		return true;
+	};
+	edit.get_object_id = [](OBJECT_HANDLE) -> int64_t { return 42; };
 	edit.get_focus_object = []() -> OBJECT_HANDLE { return focused ? fake_object() : nullptr; };
-	edit.set_focus_object = [](OBJECT_HANDLE) { focused = true; };
+	edit.set_focus_object = [](OBJECT_HANDLE) { focused = true; listeners[EVENT_TYPE::CHANGE_FOCUS_OBJECT](nullptr); };
 	edit.get_mouse_layer_frame = [](int* l, int* f) { *l = 1; *f = 10; return true; };
 	edit.pos_to_layer_frame = [](int, int, int* l, int* f) { *l = 1; *f = 10; return true; };
 	edit.get_focus_object_section = []() { return 0; };
@@ -103,8 +118,15 @@ EDIT_HANDLE handle;
 HOST_APP_TABLE host;
 void fill_host() {
 	handle.call_edit_section = [](void (*f)(EDIT_SECTION*)) { f(&edit); return true; };
-	handle.call_edit_section_param = [](void* p, void (*f)(void*, EDIT_SECTION*)) { f(p, &edit); return true; };
-	handle.call_read_section_param = handle.call_edit_section_param;
+	handle.call_edit_section_param = [](void* p, void (*f)(void*, EDIT_SECTION*)) { if (playing) return false; f(p, &edit); return true; };
+	handle.call_read_section_param = [](void* p, void (*f)(void*, EDIT_SECTION*)) { f(p, &edit); return true; };
+	// 本体は別のスレッドから結果を返すが、ここではその場で返す
+	handle.rendering_scene_video = [](int frame, void* param, void (*f)(void*, int, const void*, int, int, int)) {
+		render_scene();
+		static const std::vector<uint8_t> blue = [] { std::vector<uint8_t> v; for (int i = 0; i < 16 * 9; i++) v.insert(v.end(), { 0, 0, 200, 255 }); return v; }();
+		f(param, frame, blue.data(), 16, 9, 16 * 4);
+		return true;
+	};
 	handle.get_edit_info = [](EDIT_INFO* i, int size) { std::memcpy(static_cast<void*>(i), &info, static_cast<size_t>(size)); };
 	handle.get_high_dpi_ratio = []() { return 1.0f; };
 	handle.get_direct3d_device = []() { return static_cast<ID3D11Device3*>(static_cast<ID3D11Device*>(dev.Get())); }; // 使うのは ID3D11Device の関数だけ(古い Wine には Device3 が無い)
@@ -114,7 +136,7 @@ void fill_host() {
 	host.create_edit_handle = []() { return &handle; };
 	host.register_layer_menu = [](LPCWSTR, void (*f)(EDIT_SECTION*)) { menu_handler = f; };
 	host.register_file_drop_handler = [](LPCWSTR, LPCWSTR, void (*f)(EDIT_SECTION*, LPCWSTR)) { drop_handler = f; };
-	host.register_event_listener = [](EVENT_TYPE, void*, void (*f)(void*)) { listeners.push_back(f); };
+	host.register_event_listener = [](EVENT_TYPE type, void*, void (*f)(void*)) { listeners[type] = f; };
 }
 
 // にせもののキャッシュ: a.png は緑の画像、v.mp4 は 0 番が赤・ほかが緑の動画(30fps・60フレーム)
@@ -178,25 +200,49 @@ void pump(int ms) {
 	}
 }
 
-void save_window(HWND hwnd, const char* path) {
-	RECT r;
-	GetClientRect(hwnd, &r);
-	HDC wnd = GetDC(hwnd), mem = CreateCompatibleDC(wnd);
-	BITMAPINFO bi = {};
-	bi.bmiHeader = { sizeof(BITMAPINFOHEADER), r.right, -r.bottom, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
-	void* bits = nullptr;
-	HBITMAP bmp = CreateDIBSection(wnd, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-	SelectObject(mem, bmp);
-	BitBlt(mem, 0, 0, r.right, r.bottom, wnd, 0, 0, SRCCOPY);
-	GdiFlush();
-	const DWORD size = static_cast<DWORD>(r.right * r.bottom * 4);
-	BITMAPFILEHEADER fh = { 0x4D42, static_cast<DWORD>(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER)) + size, 0, 0, sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) };
-	if (FILE* f = std::fopen(path, "wb")) {
-		std::fwrite(&fh, sizeof(fh), 1, f);
-		std::fwrite(&bi.bmiHeader, sizeof(bi.bmiHeader), 1, f);
-		std::fwrite(bits, size, 1, f);
-		std::fclose(f);
-	}
+// 本物の入力(窓の左上は画面の左上に置いてある)
+void mouse(int x, int y, DWORD flags = 0) {
+	SetCursorPos(x, y);
+	pump(60);
+	if (!flags) return;
+	INPUT in = {};
+	in.type = INPUT_MOUSE;
+	in.mi.dwFlags = flags;
+	SendInput(1, &in, sizeof(in));
+	pump(60);
+}
+void click(int x, int y) {
+	mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+	mouse(x, y, MOUSEEVENTF_LEFTUP);
+	pump(100);
+}
+void drag(int x0, int y0, int x1, int y1) {
+	mouse(x0, y0, MOUSEEVENTF_LEFTDOWN);
+	for (int i = 1; i <= 4; i++) mouse(x0 + (x1 - x0) * i / 4, y0 + (y1 - y0) * i / 4);
+	mouse(x1, y1, MOUSEEVENTF_LEFTUP);
+	pump(150);
+}
+void key(WORD vk, bool ctrl = false) {
+	const auto send = [](WORD k, bool up) {
+		INPUT in = {};
+		in.type = INPUT_KEYBOARD;
+		in.ki.wVk = k;
+		in.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+		SendInput(1, &in, sizeof(in));
+		pump(50);
+	};
+	if (ctrl) send(VK_CONTROL, false);
+	send(vk, false);
+	send(vk, true);
+	if (ctrl) send(VK_CONTROL, true);
+	pump(150);
+}
+
+// オブジェクトに書かれているフレア
+flare::FlareDef written() {
+	flare::FlareDef d;
+	CHECK(flare::load_flare(values[L"フレア::データ"], &d).ok);
+	return d;
 }
 
 template <class F> F proc(HMODULE m, const char* name) {
@@ -209,6 +255,7 @@ template <class F> F proc(HMODULE m, const char* name) {
 
 int main(int argc, char** argv) {
 	if (argc < 2) return 1;
+	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	const D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
 	CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)));
 	if (!dev) return finish("host_tests");
@@ -223,6 +270,9 @@ int main(int argc, char** argv) {
 	fill_host();
 	fill_cache();
 	proc<void (*)(CACHE_HANDLE*)>(dll, "InitializeCache")(&cache); // 本体は InitializePlugin より先に呼ぶ
+	static CONFIG_HANDLE config = {};
+	config.get_color_code = [](CONFIG_HANDLE*, LPCSTR name) { return strcmp(name, "Background") ? 0 : 0x1c1d20; };
+	proc<void (*)(CONFIG_HANDLE*)>(dll, "InitializeConfig")(&config);
 	proc<void (*)(LOG_HANDLE*)>(dll, "InitializeLogger")(&logger);
 	CHECK(proc<bool (*)(DWORD)>(dll, "InitializePlugin")(2004900));
 	CHECK(wcscmp(proc<COMMON_PLUGIN_TABLE* (*)()>(dll, "GetCommonPluginTable")()->name, FLARE_PLUGIN_NAME) == 0);
@@ -256,6 +306,8 @@ int main(int argc, char** argv) {
 	video.anchor = &anchor;
 	video.set_image_data = [](const PIXEL_RGBA*, int w, int h) { make_image(w, h); };
 	video.get_image_texture2d = []() { return image.Get(); };
+	object.id = 42;
+	video.get_framebuffer_texture2d = []() { framebuffer_reads++; return image.Get(); };
 	auto* lx = find_item<FILTER_ITEM_TRACK>(filters[0], L"基本::光源X");
 	auto* ly = find_item<FILTER_ITEM_TRACK>(filters[0], L"基本::光源Y");
 	auto* data = find_item<FILTER_ITEM_STRING>(filters[0], L"フレア::データ");
@@ -322,42 +374,118 @@ int main(int argc, char** argv) {
 	find_item<FILTER_ITEM_BUTTON>(filters[0], L"診断::設定をログに出す")->callback2(&edit, fake_object(), FLARE_OBJECT_NAME, L"");
 	values.clear();
 
-	// 窓: 見本を選んで作成し、選択中に適用する
-	ShowWindow(client, SW_SHOW);
-	SetWindowPos(client, nullptr, 0, 0, 1000, 800, SWP_NOZORDER);
-	pump(500);
-	HWND combo = GetDlgItem(client, 1001);
-	CHECK(SendMessageW(combo, CB_GETCOUNT, 0, 0) == static_cast<LRESULT>(flare::builtin_presets().size()));
-	auto pick = [&](int i) {
-		SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
-		SendMessageW(client, WM_COMMAND, MAKEWPARAM(1001, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
-	};
-	pick(1);
-	SendMessageW(client, WM_COMMAND, 1003, 0);
-	CHECK(focused && last_alias.find(utf8(L"青いアナモルフィック")) != std::string::npos);
-	CHECK(!values[L"フレア::データ"].empty());
-	const std::string blue = values[L"フレア::データ"];
-	pick(3);
-	SendMessageW(client, WM_COMMAND, 1002, 0);
-	CHECK(values[L"フレア::データ"] != blue && values[L"フレア::データ"].find('\n') == std::string::npos);
-	data->value = nullptr;
-	const std::wstring applied = wide(values[L"フレア::データ"].c_str());
-	data->value = applied.c_str();
-	filters[0]->func_proc_video(&video);
-	CHECK(errors == 0);
-	SendMessageW(client, WM_COMMAND, 1005, 0); // 描画の情報
-	for (auto f : listeners) f(nullptr);
-	pump(400);
-	if (argc > 2) save_window(client, argv[2]);
+	render_scene = [] { filters[0]->func_proc_video(&video); };
 
-	// プレビューのドラッグで光源の位置が変わる
-	HWND preview = FindWindowExW(client, nullptr, L"LuminousFlarePreview", nullptr);
-	CHECK(preview != nullptr);
-	RECT pr;
-	GetClientRect(preview, &pr);
-	SendMessageW(preview, WM_LBUTTONDOWN, 0, MAKELPARAM(pr.right / 2, pr.bottom / 2));
-	SendMessageW(preview, WM_LBUTTONUP, 0, MAKELPARAM(pr.right / 2, pr.bottom / 2));
-	CHECK(std::fabs(std::atof(values[L"基本::光源X"].c_str())) < 3);
+	// 窓: 開いて、描けること
+	const int width = 1000, height = 800;
+	ShowWindow(client, SW_SHOW);
+	SetWindowPos(client, HWND_TOP, 0, 0, width, height, 0);
+	SetForegroundWindow(client);
+	pump(1500);
+	CHECK(errors == 0);
+
+	// 見本をタイムラインへ(窓の外まで)ドラッグすると、その場所に作る
+	const int cell_x = 60, sample_y = height - 200;
+	click(120, height - 268); // 「見本」のタブ
+	drag(cell_x, sample_y, width + 100, height + 50);
+	CHECK(focused && !values[L"フレア::データ"].empty());
+	const size_t count = written().elements.size();
+	CHECK(count > 1);
+	pump(200);
+
+	if (argc > 2) pump(std::atoi(argv[2]) * 1000);
+
+	// 選ばれたオブジェクトを編集する。変えるたびに書き込まれ、元に戻すこともできる
+	writes = 0;
+	click(800, 146); // 重ね順の一番上の要素
+	key('D', true);
+	CHECK(written().elements.size() == count + 1 && writes == 1);
+	key('Z', true);
+	CHECK(written().elements.size() == count && writes == 2);
+	key('Y', true);
+	CHECK(written().elements.size() == count + 1);
+	key(VK_DELETE);
+	CHECK(written().elements.size() == count);
+	key('A', true);
+	key('G', true);
+	CHECK(!written().elements[0].group.empty() && written().elements[0].group == written().elements[count - 1].group);
+	key('Z', true);
+
+	// 項目のドラッグは、途中で何度変わっても1回だけ書く
+	click(800, 146);
+	const flare::FlareDef before_drag = written();
+	writes = 0;
+	drag(840, 462, 900, 462); // 「明るさ」
+	CHECK(writes == 1 && written().elements[0].brightness > before_drag.elements[0].brightness);
+	key('Z', true);
+	CHECK(written().elements[0].brightness == before_drag.elements[0].brightness);
+
+	// 重ね順のドラッグ: 1番目を3番目の下へ
+	writes = 0;
+	drag(800, 146, 800, 146 + 32 * 2 + 10);
+	CHECK(writes == 1 && written().elements[2].name == before_drag.elements[0].name && written().elements[0].name == before_drag.elements[1].name);
+	key('Z', true);
+	CHECK(written().elements[0].name == before_drag.elements[0].name);
+
+	// 要素の一覧を押すと足される
+	click(54, height - 257); // 「レンズ要素」のタブ
+	pump(300);
+	click(cell_x, sample_y);
+	CHECK(written().elements.size() == count + 1);
+	key('Z', true);
+	CHECK(written().elements.size() == count);
+
+	// 再生中は書き込めないので、終わってから書く
+	playing = true;
+	writes = 0;
+	key('D', true);
+	CHECK(writes == 0);
+	playing = false;
+	pump(800);
+	CHECK(writes == 1 && written().elements.size() == count + 1);
+
+	// 本体で値が変わったら(元に戻すなど)、窓の側も合わせる
+	values[L"フレア::データ"] = "{\"schema\":1,\"elements\":[{\"type\":\"ring\"}]}";
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	key('A', true);
+	key('D', true);
+	CHECK(written().elements.size() == 2 && written().elements[1].type == flare::ElementType::Ring);
+
+	// プレビューのドラッグで光源の位置が変わる(離したときに書く)
+	drag(100, 150, 200, 200);
+	const double x1 = std::atof(values[L"基本::光源X"].c_str()), y1 = std::atof(values[L"基本::光源Y"].c_str());
+	drag(200, 200, 300, 250);
+	const double x2 = std::atof(values[L"基本::光源X"].c_str()), y2 = std::atof(values[L"基本::光源Y"].c_str());
+	std::printf("  光源 %.1f,%.1f → %.1f,%.1f\n", x1, y1, x2, y2);
+	CHECK(x2 - x1 > 100 && std::fabs((x2 - x1) - 2 * (y2 - y1)) < 5);
+	CHECK(errors == 0);
+
+	// プレビューの背景を「現在のフレーム」にすると、フレアより下の絵を取る
+	CHECK(framebuffer_reads == 0);
+	click(160, 84);
+	click(160, 154);
+	pump(200);
+	CHECK(framebuffer_reads == 1 && errors == 0);
+	info.frame++; // 再生位置が変わったら取り直す
+	listeners[EVENT_TYPE::CHANGE_EDIT_FRAME](nullptr);
+	pump(300);
+	CHECK(framebuffer_reads == 2);
+
+	// 選択を外すと、本体には書かない
+	focused = false;
+	listeners[EVENT_TYPE::CHANGE_FOCUS_OBJECT](nullptr);
+	pump(300);
+	writes = 0;
+	key('D', true);
+	CHECK(writes == 0);
+
+	// 小さくしても描ける
+	SetWindowPos(client, nullptr, 0, 0, 60, 40, SWP_NOZORDER | SWP_NOMOVE);
+	pump(100);
+	SetWindowPos(client, nullptr, 0, 0, 460, 640, SWP_NOZORDER | SWP_NOMOVE);
+	pump(argc > 3 ? 8000 : 200);
+	CHECK(errors == 0);
 
 	// メニューとファイルのドロップ
 	menu_handler(&edit);

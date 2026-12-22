@@ -1,25 +1,29 @@
 #include "main_window.h"
-#include "preview.h"
+#include "editor.h"
+#include "graphics.h"
 #include "theme.h"
 #include "../core/log.h"
 #include "../core/names.h"
-#include "../core/version.h"
-#include "../flare/presets.h"
 #include "../host/host.h"
 
 #include <cstdint>
 #include <cstddef>
 #include <plugin2.h>
-#include <commctrl.h>
-#include <commdlg.h>
-#include <windowsx.h>
-#include <algorithm>
-#include <iterator>
+#include <imgui.h>
+#include <backends/imgui_impl_dx11.h>
+#include <backends/imgui_impl_win32.h>
 #include <memory>
 #include <string>
 #include <vector>
 
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
 namespace flare::ui {
+
+void imgui_assert_failed(const char* expression, const char* file, int line) {
+	static int count = 0;
+	if (count++ < 5) FERR(L"画面の作りに誤り: %hs (%hs:%d)", expression, file, line);
+}
 
 namespace {
 
@@ -27,386 +31,236 @@ const wchar_t* kWindowClass = L"LuminousFlareWindow";
 
 enum : UINT {
 	WM_APP_LOG = WM_APP + 1,
-	WM_APP_EVENT = WM_APP + 2,
+	WM_APP_EVENT = WM_APP + 2,      // wParam: 再生位置・選択・シーンが変わったら 1、値だけなら 0
 	WM_APP_REGISTERED = WM_APP + 3,
+	WM_APP_BACKGROUND = WM_APP + 4, // wParam: 取れたら 1
 };
-enum : int {
-	IDC_SAMPLE = 1001, IDC_APPLY, IDC_CREATE, IDC_READ, IDC_INFO, IDC_CLEAR, IDC_JSON, IDC_LOG, IDC_MEDIA,
-};
-enum : UINT_PTR { TIMER_REFRESH = 1, TIMER_STATUS = 2 };
-
-struct ButtonDef { int id; const wchar_t* text; };
-const ButtonDef kButtons[] = {
-	{ IDC_APPLY, L"選択中のフレアに適用" },
-	{ IDC_CREATE, L"カーソル位置に作成" },
-	{ IDC_READ, L"選択中から読み込む" },
-	{ IDC_MEDIA, L"画像・動画を足す" },
-	{ IDC_INFO, L"描画の情報" },
-	{ IDC_CLEAR, L"ログを消す" },
-};
-const wchar_t* kDropText = L"ここをタイムラインへドラッグすると、下のデータのフレアを作ります";
+enum : UINT_PTR { TIMER_DRAW = 1, TIMER_SYNC = 2, TIMER_RETRY = 3 };
+constexpr UINT kDrawInterval = 16, kSyncDelay = 50, kRetryInterval = 500;
+constexpr int kSettleFrames = 4; // 入力が止まってから描き続ける回数(ImGui は結果が次のフレームに出る)
 
 struct State {
 	HWND hwnd = nullptr;
-	HWND log = nullptr;
-	HWND json = nullptr;   // フレアのデータ。適用・作成はこの中身を使う
-	HWND sample = nullptr; // 見本のリスト
-	HWND buttons[std::size(kButtons)] = {};
-	RECT drop = {};
-	RECT status = {};
-	Preview preview;
-	HFONT font = nullptr;
-	HBRUSH bg_brush = nullptr;
-	HBRUSH panel_brush = nullptr;
-	float dpi = 1.0f;
-	bool registered = false;
-	bool dragging = false;
-	std::wstring status_text = L"選択中: なし";
-	std::wstring status_line;
+	Graphics gfx;
+	ComPtr<IDXGISwapChain1> swapchain;
+	ImGuiContext* imgui = nullptr;
+	Editor editor;
+	std::vector<std::wstring> early_log; // 準備が終わる前のログ
+	bool ready = false;
+	bool busy = false;          // 描画中・ダイアログ表示中(その間に来た WM_PAINT などで入れ子に描かない)
+	bool frame_changed = false; // まだ伝えていない変化
+	int frames = 0;
 };
 State g;
 
-int px(int v) { return static_cast<int>(v * g.dpi + 0.5f); }
-
-void layout() {
-	if (!g.hwnd) return;
+// 画面を1回描く
+void draw_frame() {
+	if (!g.ready || g.busy || !IsWindowVisible(g.hwnd)) return;
 	RECT rc;
 	GetClientRect(g.hwnd, &rc);
-	const int pad = px(theme::kPadding), gap = px(theme::kGap);
-	const int bw = px(theme::kButtonW), bh = px(theme::kButtonH);
-	const int right = std::max(static_cast<int>(rc.right) - pad, pad + 1), bottom = static_cast<int>(rc.bottom) - pad;
-	int x = pad, y = pad;
-	auto place = [&](HWND w, int height) {
-		if (x + bw > right && x > pad) { x = pad; y += bh + gap; }
-		MoveWindow(w, x, y, bw, height, TRUE);
-		x += bw + gap;
-	};
-	place(g.sample, bh * 10); // 高さは開いたリストを含む
-	for (HWND b : g.buttons) place(b, bh);
-	y += bh + gap;
-	g.drop = { pad, y, right, y + px(theme::kDropZoneH) };
-	y = g.drop.bottom + gap;
-	g.status = { pad, y, right, y + px(theme::kStatusH) };
-	y = g.status.bottom + gap;
-	const int preview_h = std::max(1, (bottom - y) * 65 / 100);
-	MoveWindow(g.preview.hwnd(), pad, y, right - pad, preview_h, TRUE);
-	y += preview_h + gap;
-	const int half = std::max(1, (right - pad - gap) / 2), text_h = std::max(1, bottom - y);
-	MoveWindow(g.json, pad, y, half, text_h, TRUE);
-	MoveWindow(g.log, pad + half + gap, y, half, text_h, TRUE);
-	InvalidateRect(g.hwnd, nullptr, TRUE);
-}
+	if (rc.right < 8 || rc.bottom < 8) return;
+	g.busy = true;
 
-std::string json_text() {
-	std::wstring w(static_cast<size_t>(GetWindowTextLengthW(g.json)) + 1, L'\0');
-	w.resize(static_cast<size_t>(GetWindowTextW(g.json, w.data(), static_cast<int>(w.size()))));
-	return wide_to_utf8(w.c_str());
-}
-
-// 読みやすいように、要素ごとに改行して表示する
-void show_json(const std::string& json) {
-	std::string text = json;
-	const std::string head = "{\"type\"";
-	for (size_t p = text.find(head); p != std::string::npos; p = text.find(head, p + head.size() + 2)) text.insert(p, "\r\n");
-	SetWindowTextW(g.json, utf8_to_wide(text.c_str()).c_str());
-}
-
-void append_log(const std::wstring& line) {
-	if (!g.log) return;
-	const int len = GetWindowTextLengthW(g.log);
-	if (len > 200000) { // 古い方を捨てる
-		SendMessageW(g.log, EM_SETSEL, 0, 100000);
-		SendMessageW(g.log, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(L""));
+	DXGI_SWAP_CHAIN_DESC1 desc;
+	g.swapchain->GetDesc1(&desc);
+	if (desc.Width != static_cast<UINT>(rc.right) || desc.Height != static_cast<UINT>(rc.bottom)) {
+		g.gfx.ctx->ClearState();
+		const HRESULT hr = g.swapchain->ResizeBuffers(0, static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom), DXGI_FORMAT_UNKNOWN, 0);
+		if (FAILED(hr)) FERR(L"窓の画像の大きさを変えられません (0x%08lx)", hr);
 	}
-	const int end = GetWindowTextLengthW(g.log);
-	SendMessageW(g.log, EM_SETSEL, end, end);
-	std::wstring text = line + L"\r\n";
-	SendMessageW(g.log, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(text.c_str()));
-}
-
-std::wstring format_ms(double ms) {
-	if (ms < 0) return L"-";
-	wchar_t b[32];
-	_snwprintf_s(b, _countof(b), _TRUNCATE, L"%.3fms", ms);
-	return b;
-}
-
-void update_status() {
-	const std::wstring line = g.status_text + L"    GPU時間 本体 " + format_ms(host::filter_gpu_ms()) + L" / 窓 " + format_ms(g.preview.gpu_ms());
-	if (line == g.status_line) return;
-	g.status_line = line;
-	if (g.hwnd) InvalidateRect(g.hwnd, &g.status, FALSE);
-}
-
-// 選択が変わったとき・値が変わったときに、選択中のフレアをプレビューに出す
-void refresh_focus() {
-	if (!g.registered || !host::g_edit) return;
-	host::FocusValues v;
-	if (host::read_focus_values(&v)) {
-		g.status_text = std::wstring(L"選択中: ") + (v.is_object ? FLARE_OBJECT_NAME : FLARE_FILTER_NAME) + L"(レイヤー" + std::to_wstring(v.layer + 1) + L")";
-		g.preview.set_settings(v.settings, v.scene_w, v.scene_h);
-		g.preview.set_flare(v.json);
-		g.preview.render();
-	} else {
-		g.status_text = L"選択中: フレアではない/なし(プレビューは下のデータか、前に選んだフレア)";
+	ComPtr<ID3D11Texture2D> back;
+	ComPtr<ID3D11RenderTargetView> rtv;
+	if (SUCCEEDED(g.swapchain->GetBuffer(0, IID_PPV_ARGS(&back))) && SUCCEEDED(g.gfx.device->CreateRenderTargetView(back.Get(), nullptr, &rtv))) {
+		ImGui_ImplDX11_NewFrame();
+		ImGui_ImplWin32_NewFrame();
+		ImGui::NewFrame();
+		// プレビューと見本は、この中で別の画像に描く
+		g.editor.draw(static_cast<float>(rc.right), static_cast<float>(rc.bottom));
+		ImGui::Render();
+		const ImVec4 bg = color(g_theme.background);
+		g.gfx.ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+		g.gfx.ctx->ClearRenderTargetView(rtv.Get(), &bg.x);
+		ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+		g.gfx.ctx->OMSetRenderTargets(0, nullptr, nullptr);
+		const HRESULT hr = g.swapchain->Present(0, 0);
+		if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+			FERR(L"窓のGPUデバイスが失われました (0x%08lx)。AviUtl2 を開き直すと戻ります", hr);
+			g.ready = false;
+		}
 	}
-	update_status();
+	if (g.ready) g.editor.run_deferred();
+	g.busy = false;
+	if (g.frames > 0) g.frames--;
 }
 
-void paint(HDC hdc) {
-	RECT rc;
-	GetClientRect(g.hwnd, &rc);
-	FillRect(hdc, &rc, g.bg_brush);
-	SelectObject(hdc, g.font);
-	SetBkMode(hdc, TRANSPARENT);
-
-	HBRUSH fill = CreateSolidBrush(theme::kDropZone);
-	HPEN pen = CreatePen(PS_DOT, 1, theme::kAccent);
-	HGDIOBJ old_pen = SelectObject(hdc, pen), old_brush = SelectObject(hdc, fill);
-	Rectangle(hdc, g.drop.left, g.drop.top, g.drop.right, g.drop.bottom);
-	SelectObject(hdc, old_brush);
-	SelectObject(hdc, old_pen);
-	DeleteObject(pen);
-	DeleteObject(fill);
-	SetTextColor(hdc, theme::kText);
-	RECT d = g.drop;
-	DrawTextW(hdc, kDropText, -1, &d, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-	SetTextColor(hdc, theme::kTextDim);
-	RECT s = g.status;
-	DrawTextW(hdc, g.status_line.c_str(), -1, &s, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+// 入力や変化があったので、しばらく描く
+void wake() {
+	g.frames = kSettleFrames;
+	if (g.ready) SetTimer(g.hwnd, TIMER_DRAW, kDrawInterval, nullptr);
 }
 
-void select_sample() {
-	const LRESULT i = SendMessageW(g.sample, CB_GETCURSEL, 0, 0);
-	const auto& list = builtin_presets();
-	if (i < 0 || static_cast<size_t>(i) >= list.size()) return;
-	const std::string& json = list[static_cast<size_t>(i)].json;
-	show_json(json);
-	g.preview.set_flare(json);
-	g.preview.render();
-}
-
-void read_from_focus() {
-	host::FocusValues v;
-	if (!host::read_focus_values(&v)) {
-		FWARN(L"フレアのオブジェクトを選択してください");
-		return;
-	}
-	show_json(v.json);
-	FINFO(L"選択中のフレアのデータを読み込みました(%zuバイト)", v.json.size());
-}
-
-// ファイルを選んで、下のデータの最後に画像・動画の要素を足す
-void add_media() {
-	wchar_t path[1024] = L"";
-	OPENFILENAMEW ofn = {};
-	ofn.lStructSize = sizeof(ofn);
-	ofn.hwndOwner = GetAncestor(g.hwnd, GA_ROOT);
-	ofn.lpstrFilter = L"画像・動画\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.mp4;*.mov;*.avi;*.mkv;*.webm;*.wmv;*.m2ts;*.mts\0すべてのファイル\0*.*\0";
-	ofn.lpstrFile = path;
-	ofn.nMaxFile = static_cast<DWORD>(std::size(path));
-	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
-	if (!GetOpenFileNameW(&ofn)) return;
-	const std::string json = host::add_media_element(json_text(), path);
-	if (json.empty()) return;
-	show_json(json);
-	g.preview.set_flare(json);
-	g.preview.render();
-	FINFO(L"画像・動画の要素を足しました: %ls", path);
-}
-
-void on_command(int id, int code) {
-	if (!g.registered) return;
-	if (id == IDC_SAMPLE && code == CBN_SELCHANGE) {
-		select_sample();
-		return;
-	}
-	if (code != BN_CLICKED) return;
+void on_timer(UINT_PTR id) {
 	switch (id) {
-	case IDC_APPLY: host::apply_to_focus(json_text()); break;
-	case IDC_CREATE: host::create_at_cursor(json_text()); break;
-	case IDC_READ: read_from_focus(); break;
-	case IDC_MEDIA: add_media(); break;
-	case IDC_INFO: host::log_render_info(); break;
-	case IDC_CLEAR: SetWindowTextW(g.log, L""); break;
-	default: return;
+	case TIMER_DRAW:
+		draw_frame();
+		if (!g.busy && g.frames <= 0 && !(g.ready && IsWindowVisible(g.hwnd) && (g.editor.animating() || ImGui::GetIO().WantTextInput))) KillTimer(g.hwnd, TIMER_DRAW);
+		break;
+	case TIMER_SYNC:
+		if (!g.ready || g.busy) break; // タイマーは残し、次に来たときに行う
+		if (!g.editor.sync(g.frame_changed)) break;
+		KillTimer(g.hwnd, TIMER_SYNC);
+		g.frame_changed = false;
+		wake();
+		break;
+	case TIMER_RETRY:
+		if (g.ready && !g.busy) g.editor.retry();
+		break;
 	}
-	SetFocus(nullptr); // ボタンにフォーカスを残さない(本体のショートカットを妨げない)
+}
+
+// RegisterPlugin を抜けたあとの準備
+void on_registered() {
+	float dpi = 1.0f;
+	if (host::g_edit && host::g_edit->get_high_dpi_ratio) {
+		const float r = host::g_edit->get_high_dpi_ratio();
+		if (r > 0.5f && r < 8.0f) dpi = r;
+	}
+	if (!g.gfx.init()) return; // 理由は init がログに出す
+	g.swapchain = g.gfx.make_swapchain(g.hwnd);
+	if (!g.swapchain) return;
+	IMGUI_CHECKVERSION();
+	g.imgui = ImGui::CreateContext();
+	ImGuiIO& io = ImGui::GetIO();
+	io.IniFilename = nullptr; // ファイルを勝手に作らない
+	io.LogFilename = nullptr;
+	io.ConfigDragClickToInputText = true;
+	apply_theme(dpi);
+	load_font();
+	if (!ImGui_ImplWin32_Init(g.hwnd) || !ImGui_ImplDX11_Init(g.gfx.device.Get(), g.gfx.ctx.Get())) {
+		FERR(L"編集画面の準備に失敗しました");
+		return;
+	}
+	if (!g.editor.init(g.gfx, g.hwnd, reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(g.hwnd, GWLP_HINSTANCE)), WM_APP_BACKGROUND)) {
+		FERR(L"プレビューの準備に失敗しました");
+		return;
+	}
+	for (const std::wstring& line : g.early_log) g.editor.add_log(line);
+	g.early_log.clear();
+	g.ready = true;
+	SetTimer(g.hwnd, TIMER_SYNC, kSyncDelay, nullptr);
+	SetTimer(g.hwnd, TIMER_RETRY, kRetryInterval, nullptr);
+	wake();
+}
+
+bool is_input(UINT msg) {
+	return (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_MOUSELEAVE || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_CAPTURECHANGED;
 }
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	if (g.imgui) {
+		if (is_input(msg)) wake();
+		if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) SetFocus(hwnd); // キー入力を受けるため
+		if (const LRESULT r = ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return r;
+	}
 	switch (msg) {
 	case WM_APP_LOG: {
 		std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
-		append_log(*text);
+		if (g.ready) g.editor.add_log(*text);
+		else g.early_log.push_back(*text);
+		wake();
 		return 0;
 	}
 	case WM_APP_REGISTERED:
 		on_registered();
 		return 0;
 	case WM_APP_EVENT:
-		// イベントはまとめて処理する(連続で来るので少し待つ)
-		SetTimer(hwnd, TIMER_REFRESH, 50, nullptr);
+		// 続けて来るので、少し待ってまとめて処理する
+		g.frame_changed = g.frame_changed || wp != 0;
+		SetTimer(hwnd, TIMER_SYNC, kSyncDelay, nullptr);
+		return 0;
+	case WM_APP_BACKGROUND:
+		if (g.ready) g.editor.on_background(wp != 0);
+		wake();
 		return 0;
 	case WM_TIMER:
-		if (wp == TIMER_REFRESH) {
-			KillTimer(hwnd, TIMER_REFRESH);
-			refresh_focus();
-		} else if (wp == TIMER_STATUS) {
-			update_status();
-		}
+		on_timer(wp);
 		return 0;
+	case WM_SHOWWINDOW:
 	case WM_SIZE:
-		layout();
+		wake();
+		draw_frame(); // 大きさを変えている間も、伸びた絵を出さない
 		return 0;
-	case WM_PAINT: {
-		PAINTSTRUCT ps;
-		HDC hdc = BeginPaint(hwnd, &ps);
-		paint(hdc);
-		EndPaint(hwnd, &ps);
+	case WM_PAINT:
+		ValidateRect(hwnd, nullptr);
+		wake();
+		draw_frame();
 		return 0;
-	}
 	case WM_ERASEBKGND:
 		return 1;
-	case WM_CTLCOLORSTATIC:
-	case WM_CTLCOLOREDIT:
-	case WM_CTLCOLORLISTBOX:
-	case WM_CTLCOLORBTN: {
-		HDC dc = reinterpret_cast<HDC>(wp);
-		SetTextColor(dc, theme::kText);
-		SetBkColor(dc, theme::kPanel);
-		return reinterpret_cast<LRESULT>(g.panel_brush);
-	}
-	case WM_COMMAND:
-		on_command(LOWORD(wp), HIWORD(wp));
-		return 0;
-	case WM_LBUTTONDOWN: {
-		const POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-		if (g.registered && PtInRect(&g.drop, pt)) {
-			SetCapture(hwnd);
-			g.dragging = true;
-			SetCursor(LoadCursor(nullptr, IDC_HAND));
-		}
-		return 0;
-	}
-	case WM_LBUTTONUP:
-		if (g.dragging) {
-			g.dragging = false;
-			ReleaseCapture();
-			POINT pt;
-			GetCursorPos(&pt);
-			RECT wr;
-			GetWindowRect(hwnd, &wr);
-			if (!PtInRect(&wr, pt)) host::create_at_screen_pos(pt, json_text()); // 窓の中で離したら取り消し
-		}
-		return 0;
-	case WM_CAPTURECHANGED:
-		g.dragging = false;
+	case WM_GETDLGCODE:
+		return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTCHARS; // Tab や矢印もこの窓で受ける
+	case WM_KEYDOWN:
+	case WM_KEYUP:
+	case WM_CHAR:
 		return 0;
 	}
 	return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void on_preview_commit(double x, double y) { host::write_focus_light(x, y); }
+// 通知用のスレッドから呼ばれるので、窓へ投げるだけにする
+void on_position_event(void*) { if (g.hwnd) PostMessageW(g.hwnd, WM_APP_EVENT, 1, 0); }
+void on_value_event(void*) { if (g.hwnd) PostMessageW(g.hwnd, WM_APP_EVENT, 0, 0); }
 
 } // namespace
-
-HWND window() { return g.hwnd; }
 
 void post_registered() {
 	if (g.hwnd) PostMessageW(g.hwnd, WM_APP_REGISTERED, 0, 0);
 }
 
 bool create_and_register(HOST_APP_TABLE* host, HINSTANCE inst) {
-	g.bg_brush = CreateSolidBrush(theme::kBackground);
-	g.panel_brush = CreateSolidBrush(theme::kPanel);
-
 	WNDCLASSEXW wc = {};
 	wc.cbSize = sizeof(wc);
+	wc.style = CS_DBLCLKS;
 	wc.lpszClassName = kWindowClass;
 	wc.lpfnWndProc = wnd_proc;
 	wc.hInstance = inst;
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	wc.hbrBackground = g.bg_brush;
 	if (!RegisterClassExW(&wc)) {
 		FERR(L"ウィンドウクラスの登録に失敗 (%lu)", GetLastError());
 		return false;
 	}
 	// 親が無いと WS_CHILD を作れないので WS_POPUP で作る(登録時に WS_CHILD に替わる)
 	g.hwnd = CreateWindowExW(0, kWindowClass, FLARE_WINDOW_NAME, WS_POPUP | WS_CLIPCHILDREN,
-		CW_USEDEFAULT, CW_USEDEFAULT, 900, 700, nullptr, nullptr, inst, nullptr);
+		CW_USEDEFAULT, CW_USEDEFAULT, 1100, 800, nullptr, nullptr, inst, nullptr);
 	if (!g.hwnd) {
 		FERR(L"ウィンドウの作成に失敗 (%lu)", GetLastError());
 		return false;
 	}
-
-	LOGFONTW lf = {};
-	lf.lfHeight = -MulDiv(theme::kFontPt, 96, 72);
-	lf.lfCharSet = DEFAULT_CHARSET;
-	lf.lfQuality = CLEARTYPE_QUALITY;
-	wcscpy_s(lf.lfFaceName, theme::kFontFace);
-	g.font = CreateFontIndirectW(&lf);
-
-	auto child = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id) {
-		HWND w = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, g.hwnd,
-			reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
-		SendMessageW(w, WM_SETFONT, reinterpret_cast<WPARAM>(g.font), TRUE);
-		return w;
-	};
-	g.sample = child(WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, IDC_SAMPLE);
-	for (const auto& p : builtin_presets()) {
-		SendMessageW(g.sample, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(utf8_to_wide(p.name.c_str()).c_str()));
-	}
-	SendMessageW(g.sample, CB_SETCURSEL, 0, 0);
-	for (size_t i = 0; i < std::size(kButtons); i++) {
-		g.buttons[i] = child(WC_BUTTONW, kButtons[i].text, WS_TABSTOP | BS_PUSHBUTTON, kButtons[i].id);
-	}
-	g.json = child(WC_EDITW, L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, IDC_JSON);
-	g.log = child(WC_EDITW, L"", WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, IDC_LOG);
-	SendMessageW(g.json, EM_SETLIMITTEXT, 0, 0);
-	SendMessageW(g.log, EM_SETLIMITTEXT, 0, 0);
-
-	g.preview.create(g.hwnd, inst);
-	g.preview.on_light_committed = on_preview_commit;
-
 	log_set_window(g.hwnd, WM_APP_LOG);
 	host->register_window_client(FLARE_WINDOW_NAME, g.hwnd);
-
-	// イベントは通知用のスレッドから呼ばれるので、窓へ投げるだけにする
-	for (EVENT_TYPE type : { EVENT_TYPE::CHANGE_FOCUS_OBJECT, EVENT_TYPE::UPDATE_OBJECT, EVENT_TYPE::CHANGE_EDIT_FRAME, EVENT_TYPE::CHANGE_EDIT_SCENE }) {
-		host->register_event_listener(type, nullptr, [](void*) {
-			if (g.hwnd) PostMessageW(g.hwnd, WM_APP_EVENT, 0, 0);
-		});
+	for (EVENT_TYPE type : { EVENT_TYPE::CHANGE_FOCUS_OBJECT, EVENT_TYPE::CHANGE_EDIT_FRAME, EVENT_TYPE::CHANGE_EDIT_SCENE }) {
+		host->register_event_listener(type, nullptr, on_position_event);
 	}
+	host->register_event_listener(EVENT_TYPE::UPDATE_OBJECT, nullptr, on_value_event);
 	FINFO(L"ウィンドウ「%ls」を登録しました", FLARE_WINDOW_NAME);
 	return true;
 }
 
-void on_registered() {
-	g.registered = true;
-	if (host::g_edit && host::g_edit->get_high_dpi_ratio) {
-		const float r = host::g_edit->get_high_dpi_ratio();
-		if (r > 0.5f && r < 8.0f) g.dpi = r;
-	}
-	layout();
-	g.preview.init_device();
-	select_sample();
-	SetTimer(g.hwnd, TIMER_STATUS, 1000, nullptr);
-	update_status();
-}
-
 void destroy() {
 	log_set_window(nullptr, 0);
-	if (g.hwnd) {
-		DestroyWindow(g.hwnd);
-		g.hwnd = nullptr;
+	const HWND hwnd = g.hwnd;
+	g.ready = false;
+	g.hwnd = nullptr;
+	g.editor.release();
+	if (g.imgui) {
+		if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplDX11_Shutdown();
+		if (ImGui::GetIO().BackendPlatformUserData) ImGui_ImplWin32_Shutdown();
+		ImGui::DestroyContext(g.imgui);
+		g.imgui = nullptr;
 	}
-	if (g.font) DeleteObject(g.font);
-	if (g.bg_brush) DeleteObject(g.bg_brush);
-	if (g.panel_brush) DeleteObject(g.panel_brush);
-	g.font = nullptr;
-	g.bg_brush = g.panel_brush = nullptr;
+	g.swapchain.Reset();
+	g.gfx = Graphics{};
+	if (hwnd) DestroyWindow(hwnd);
 }
 
 } // namespace flare::ui

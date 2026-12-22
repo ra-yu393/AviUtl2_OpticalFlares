@@ -1,5 +1,6 @@
 // データ構造・JSON・色・四角形の一覧の試験(GPU も Windows も使わない)
 #include "check.h"
+#include "editor/document.h"
 #include "flare/color.h"
 #include "flare/json.h"
 #include "flare/layout.h"
@@ -218,6 +219,99 @@ void test_evolution() {
 	CHECK(diff(start, lengths(1)) == 0); // 要素の速さ 0 なら動かない
 }
 
+// 編集ウィンドウの中身: 要素の操作・選択・履歴
+static void test_document() {
+	using editor::Document;
+	Document doc;
+	const auto names = [&]() {
+		std::string s;
+		for (const Element& e : doc.flare().elements) s += e.name;
+		return s;
+	};
+	CHECK(!doc.can_undo() && doc.current() == editor::kGlobal);
+	for (const char* n : { "A", "B", "C", "D" }) {
+		Element e = make_element(ElementType::Glow);
+		e.name = n;
+		CHECK(doc.add(e));
+	}
+	CHECK(names() == "ABCD" && doc.current() == 3 && doc.undo_label() == "D を追加");
+
+	// 並べ替え
+	doc.select(0);
+	doc.toggle(2);
+	CHECK(doc.move_selected(4) && names() == "BDAC" && doc.is_selected(2) && doc.is_selected(3));
+	CHECK(!doc.move_selected(4)); // 変わらなければ履歴に積まない
+	CHECK(doc.undo() && names() == "ABCD" && doc.redo() && names() == "BDAC");
+
+	// 複製・削除・ロック
+	doc.select(1);
+	CHECK(doc.duplicate_selected() && names() == "BDDAC" && doc.current() == 2);
+	CHECK(doc.remove_selected() && names() == "BDAC");
+	doc.edit().elements[0].locked = true;
+	CHECK(doc.commit("ロック"));
+	doc.select_all();
+	CHECK(doc.remove_selected() && names() == "B");
+	CHECK(!doc.remove_selected());
+	CHECK(doc.undo() && names() == "BDAC" && doc.undo() && !doc.flare().elements[0].locked);
+
+	// グループ: 離れた要素を集める。中へ動かすと入り、外へ動かすと抜ける
+	doc.select(0);
+	doc.toggle(2);
+	CHECK(doc.group_selected() && names() == "BADC");
+	int first, last;
+	doc.group_range(1, &first, &last);
+	CHECK(first == 0 && last == 1 && doc.flare().elements[0].group == "グループ 1");
+	doc.select(3);
+	CHECK(doc.move_selected(1) && names() == "BCAD" && doc.flare().elements[1].group == "グループ 1");
+	doc.select_group(1);
+	CHECK(doc.selection().size() == 3);
+	CHECK(doc.move_selected(4) && names() == "DBCA" && doc.flare().elements[3].group == "グループ 1");
+	CHECK(doc.rename_group(2, "光") && doc.flare().elements[1].group == "光");
+	doc.select(3);
+	CHECK(doc.move_selected(0) && names() == "ADBC" && doc.flare().elements[0].group.empty());
+	doc.select(2);
+	CHECK(doc.ungroup_selected() && doc.flare().elements[3].group.empty());
+
+	// コピーと貼り付け(JSON を通す)
+	doc.select(0);
+	doc.toggle(1);
+	FlareDef copy;
+	CHECK(load_flare(save_flare(doc.selected_flare("")), &copy).ok && copy.elements.size() == 2);
+	CHECK(doc.append(copy, "貼り付け") && names() == "ADBCAD" && doc.selection().size() == 2);
+
+	// 元に戻したあとに編集すると、やり直しは消える
+	doc.undo();
+	CHECK(doc.can_redo());
+	doc.edit().elements[0].size = 2;
+	CHECK(doc.commit("大きさ") && !doc.can_redo() && !doc.commit("大きさ"));
+	CHECK(doc.json() == save_flare(doc.flare()));
+
+	// 上限
+	for (int i = 0; i < 300; i++) doc.add(make_element(ElementType::Ring));
+	CHECK(doc.flare().elements.size() == kMaxElements);
+	int steps = 0;
+	while (doc.undo()) steps++;
+	CHECK(steps == static_cast<int>(editor::kMaxHistory) - 1);
+	doc.clear();
+	CHECK(doc.flare().elements.empty() && doc.current() == editor::kGlobal && !doc.duplicate_selected() && !doc.group_selected());
+}
+
+// ランダムにしても、値は範囲の中で、ロックした要素は変わらない
+static void test_variation() {
+	FlareDef def;
+	for (int t = 0; t < static_cast<int>(ElementType::Count); t++) def.elements.push_back(make_element(static_cast<ElementType>(t)));
+	def.elements[2].locked = true;
+	for (uint32_t seed = 0; seed < 50; seed++) {
+		const FlareDef v = editor::make_variation(def, 1.0f, seed);
+		FlareDef back;
+		const LoadReport r = load_flare(save_flare(v), &back);
+		CHECK(r.ok && r.fixed == 0);
+		CHECK(v.elements[2].seed == def.elements[2].seed && v.elements[2].size == def.elements[2].size);
+	}
+	CHECK(save_flare(editor::make_variation(def, 0.5f, 7)) == save_flare(editor::make_variation(def, 0.5f, 7)));
+	CHECK(save_flare(editor::make_variation(def, 0.5f, 7)) != save_flare(editor::make_variation(def, 0.5f, 8)));
+}
+
 int main() {
 	test_json();
 	test_model();
@@ -225,5 +319,7 @@ int main() {
 	test_layout();
 	test_round_trip();
 	test_evolution();
+	test_document();
+	test_variation();
 	return finish("core_tests");
 }

@@ -46,7 +46,9 @@ void create_object(EDIT_SECTION* edit, int layer, int frame, const std::string& 
 	FINFO(L"フレアを作りました: レイヤー%d フレーム%d", layer + 1, frame + 1);
 }
 
-bool read_utf8_file(const wchar_t* path, std::string* out) {
+} // namespace
+
+bool read_text_file(const wchar_t* path, std::string* out) {
 	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (f == INVALID_HANDLE_VALUE) return false;
 	LARGE_INTEGER size = {};
@@ -60,6 +62,16 @@ bool read_utf8_file(const wchar_t* path, std::string* out) {
 	if (ok && out->compare(0, 3, "\xEF\xBB\xBF") == 0) out->erase(0, 3);
 	return ok;
 }
+
+bool write_text_file(const wchar_t* path, const std::string& text) {
+	HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (f == INVALID_HANDLE_VALUE) return false;
+	DWORD written = 0;
+	const bool ok = WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) && written == text.size();
+	return CloseHandle(f) && ok;
+}
+
+namespace {
 
 const wchar_t* kBusy = L"いまは編集できません(再生中・出力中・ドラッグ中など)";
 
@@ -100,30 +112,24 @@ void on_file_drop(EDIT_SECTION* edit, LPCWSTR file) {
 	int layer = -1, frame = -1;
 	if (!edit->get_mouse_layer_frame(&layer, &frame)) return;
 	std::string json;
-	if (!file || !read_utf8_file(file, &json)) {
+	if (!file || !read_text_file(file, &json)) {
 		FERR(L"プリセットファイルを読めません: %ls", file ? file : L"?");
 		return;
 	}
 	if (check_json(json)) create_object(edit, layer, frame, json);
 }
 
-bool apply_to_focus(const std::string& json) {
-	if (!check_json(json)) return false;
-	struct P { std::string json; bool done; } p{ one_line(json), false };
+ApplyResult apply_to_focus(const std::string& json, int64_t object) {
+	struct P { std::string json; int64_t object; bool done; } p{ one_line(json), object, false };
 	const bool ok = g_edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* edit) {
 		auto& p = *static_cast<P*>(param);
 		OBJECT_HANDLE obj = edit->get_focus_object();
 		const wchar_t* eff = our_effect(edit, obj);
-		if (!eff) {
-			FWARN(L"フレアのオブジェクトを選択してください");
-			return;
-		}
+		if (!eff || edit->get_object_id(obj) != p.object) return;
 		p.done = edit->set_object_item_value(obj, eff, item::kData, p.json.c_str());
-		if (p.done) FINFO(L"選択中のフレアに適用しました");
-		else FERR(L"「%ls」に書き込めません", item::kData);
+		if (!p.done) FERR(L"「%ls」に書き込めません", item::kData);
 	});
-	if (!ok) FWARN(L"%ls", kBusy);
-	return ok && p.done;
+	return !ok ? ApplyResult::Busy : p.done ? ApplyResult::Done : ApplyResult::Lost;
 }
 
 //---------------------------------------------------------------------
@@ -146,6 +152,7 @@ bool read_focus_values(FocusValues* out) {
 		if (!eff) return;
 		const OBJECT_LAYER_FRAME lf = edit->get_object_layer_frame(obj);
 		c.out->layer = lf.layer;
+		c.out->object = edit->get_object_id(obj);
 		c.out->is_object = wcscmp(eff, FLARE_OBJECT_NAME) == 0;
 		// フレームの指定方法(全体か、オブジェクトの先頭からか)は要確認。範囲外なら開始位置で読む
 		const double f = c.frame >= lf.start && c.frame <= lf.end ? c.frame : lf.start;
@@ -191,8 +198,8 @@ bool read_focus_values(FocusValues* out) {
 	return ok && out->valid;
 }
 
-bool write_focus_light(double x, double y) {
-	struct P { double x, y; bool done; } p{ x, y, false };
+bool write_focus_point(bool center, double x, double y) {
+	struct P { const wchar_t *name_x, *name_y; double x, y; bool done; } p{ center ? item::kCenterX : item::kLightX, center ? item::kCenterY : item::kLightY, x, y, false };
 	const bool ok = g_edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* edit) {
 		auto& p = *static_cast<P*>(param);
 		OBJECT_HANDLE obj = edit->get_focus_object();
@@ -202,14 +209,14 @@ bool write_focus_light(double x, double y) {
 		std::snprintf(bx, sizeof(bx), "%.2f", p.x);
 		std::snprintf(by, sizeof(by), "%.2f", p.y);
 		// 移動が付いた項目に1つの値を書くと移動が消えるので、付いていたら書かない
-		for (const wchar_t* name : { item::kLightX, item::kLightY }) {
+		for (const wchar_t* name : { p.name_x, p.name_y }) {
 			TRACK_INFO ti = {};
 			if (edit->get_object_track_info(obj, eff, name, &ti, sizeof(ti)) && ti.mode) {
 				FWARN(L"「%ls」に移動が付いているので、窓のプレビューからは動かしません(本体の画面のアンカーを使ってください)", name);
 				return;
 			}
 		}
-		p.done = edit->set_object_item_value(obj, eff, item::kLightX, bx) && edit->set_object_item_value(obj, eff, item::kLightY, by);
+		p.done = edit->set_object_item_value(obj, eff, p.name_x, bx) && edit->set_object_item_value(obj, eff, p.name_y, by);
 	});
 	return ok && p.done;
 }

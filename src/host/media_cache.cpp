@@ -1,12 +1,14 @@
-// 画像・動画の要素を、本体のキャッシュ(CACHE_HANDLE)から読む
+// 本体から借りるもの: 画像・動画のキャッシュ(CACHE_HANDLE)と、色の設定(CONFIG_HANDLE)
 #include <windows.h>
 #include <cstdint>
 #include <cstddef>
 #include <filter2.h>
 #include <cache2.h>
+#include <config2.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
@@ -19,6 +21,7 @@ namespace flare::host {
 namespace {
 
 CACHE_HANDLE* g_handle = nullptr;
+CONFIG_HANDLE* g_config = nullptr;
 
 class CacheSource : public MediaSource {
 public:
@@ -68,5 +71,37 @@ CacheSource g_source;
 
 void set_cache_handle(CACHE_HANDLE* handle) { g_handle = handle; }
 MediaSource* media_source() { return g_handle ? &g_source : nullptr; }
+
+bool load_picture(const std::wstring& file, Picture* out) {
+	if (!g_handle) return false;
+	return g_source.read(wide_to_utf8(file.c_str()), 0, -1, [&](const MediaFrame& f) {
+		const bool bgr = f.format == DXGI_FORMAT_B8G8R8A8_UNORM || f.format == DXGI_FORMAT_B8G8R8X8_UNORM;
+		if (!bgr && f.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+			FWARN(L"背景に使えない形式の画像です(形式%d): %ls", static_cast<int>(f.format), file.c_str());
+			return false;
+		}
+		out->width = f.width;
+		out->height = f.height;
+		out->rgba.resize(static_cast<size_t>(f.width) * static_cast<size_t>(f.height) * 4);
+		for (int y = 0; y < f.height; y++) {
+			const uint8_t* src = static_cast<const uint8_t*>(f.data) + static_cast<ptrdiff_t>(f.pitch) * y;
+			uint8_t* dst = &out->rgba[static_cast<size_t>(y) * static_cast<size_t>(f.width) * 4];
+			for (int x = 0; x < f.width; x++, src += 4, dst += 4) {
+				dst[0] = src[bgr ? 2 : 0];
+				dst[1] = src[1];
+				dst[2] = src[bgr ? 0 : 2];
+				dst[3] = 255;
+			}
+		}
+		return true;
+	});
+}
+
+void set_config_handle(CONFIG_HANDLE* handle) { g_config = handle; }
+
+COLORREF config_color(const char* key, COLORREF fallback) {
+	const int code = g_config && g_config->get_color_code ? g_config->get_color_code(g_config, key) : 0;
+	return code ? RGB((code >> 16) & 255, (code >> 8) & 255, code & 255) : fallback; // 0 は「取れない」と区別できない
+}
 
 } // namespace flare::host

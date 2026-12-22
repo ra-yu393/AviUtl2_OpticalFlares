@@ -5,6 +5,7 @@ project(LuminousFlare LANGUAGES CXX)
 add_library(LuminousFlare SHARED
 	src/plugin_main.cpp
 	src/core/log.cpp
+	src/editor/document.cpp
 	src/flare/color.cpp
 	src/flare/json.cpp
 	src/flare/layout.cpp
@@ -13,12 +14,33 @@ add_library(LuminousFlare SHARED
 	src/gpu/flare_renderer.cpp
 	src/gpu/media.cpp
 	src/gpu/state_guard.cpp
+	src/host/capture.cpp
+	src/host/edit.cpp
 	src/host/filters.cpp
 	src/host/media_cache.cpp
-	src/host/edit.cpp
+	src/window/editor.cpp
+	src/window/graphics.cpp
 	src/window/main_window.cpp
-	src/window/preview.cpp
+	src/window/theme.cpp
+	src/window/widgets.cpp
 )
+
+# 編集ウィンドウの画面: Dear ImGui(third_party/imgui、MIT)。設定は src/window/imgui_config.h
+add_library(imgui STATIC
+	third_party/imgui/imgui.cpp
+	third_party/imgui/imgui_draw.cpp
+	third_party/imgui/imgui_tables.cpp
+	third_party/imgui/imgui_widgets.cpp
+	third_party/imgui/backends/imgui_impl_dx11.cpp
+	third_party/imgui/backends/imgui_impl_win32.cpp
+)
+set_target_properties(imgui PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_compile_features(imgui PUBLIC cxx_std_17)
+target_include_directories(imgui SYSTEM PUBLIC third_party/imgui)
+target_include_directories(imgui PRIVATE src)
+target_compile_definitions(imgui PUBLIC "IMGUI_USER_CONFIG=\"window/imgui_config.h\"" PRIVATE UNICODE _UNICODE)
+target_compile_options(imgui PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+target_link_libraries(imgui PUBLIC d3d11 d3dcompiler dwmapi imm32 user32 gdi32)
 
 set_target_properties(LuminousFlare PROPERTIES
 	OUTPUT_NAME "LuminousFlare"
@@ -40,14 +62,14 @@ if(MSVC)
 	target_link_options(LuminousFlare PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 endif()
 
-target_link_libraries(LuminousFlare PRIVATE d3d11 dxgi d3dcompiler ole32 shell32 uuid user32 gdi32 comdlg32)
+target_link_libraries(LuminousFlare PRIVATE imgui d3d11 dxgi d3dcompiler ole32 shell32 uuid user32 gdi32 comdlg32)
 
 # 試験(cmake -DFLARE_BUILD_TESTS=ON)。プラグインの利用には要らない
 option(FLARE_BUILD_TESTS "試験プログラムを作る" OFF)
 if(FLARE_BUILD_TESTS)
 	enable_testing()
 	set(FLARE_CORE src/flare/color.cpp src/flare/json.cpp src/flare/layout.cpp src/flare/model.cpp src/flare/presets.cpp)
-	add_executable(core_tests tests/core_tests.cpp ${FLARE_CORE})
+	add_executable(core_tests tests/core_tests.cpp ${FLARE_CORE} src/editor/document.cpp)
 	add_executable(render_tests tests/render_tests.cpp ${FLARE_CORE} src/core/log.cpp src/gpu/flare_renderer.cpp src/gpu/media.cpp src/gpu/state_guard.cpp)
 	foreach(t core_tests render_tests)
 		target_compile_features(${t} PRIVATE cxx_std_17)
