@@ -56,8 +56,31 @@ namespace shimmer { enum { Core, Falloff, Density, Contrast, Detail, LengthRando
 namespace spike_ball { enum { Count, Inner, Thickness, Taper, Falloff, LengthRandom, BrightRandom }; }
 namespace caustic { enum { Curve, Focus, Sharpness, Spread, Detail }; }
 namespace stripe { enum { Count, Thickness, Spacing, SoftEnd, SoftSide, WidthRandom, BrightRandom }; }
-namespace lens_texture { enum { Dust, Scratch, Smudge, Scale, Reach }; }
+namespace lens_texture { enum { Dust, Scratch, Smudge, Scale, Reach, Falloff, Fiber, Rays }; }
 namespace image { enum { Black, Speed, Start }; }
+
+// トリガー: 要素や光源のいる場所に合わせて、明るさや大きさを自動で変える。
+// 効きは範囲の中で 1、離れるにつれて 0 になる。距離は 1 = 画面の短い辺
+enum class TriggerType : int {
+	None = 0,
+	Border, // 画面の端から
+	Center, // 光軸の中心から
+	Light,  // 光源から
+	Count
+};
+struct TriggerDesc { const char* key; const char* label; };
+const TriggerDesc& trigger_desc(TriggerType type);
+struct Trigger {
+	TriggerType type = TriggerType::None;
+	bool by_light = false;  // true: 光源の位置で測る。false: 要素の位置で測る
+	bool invert = false;    // 範囲の外で効かせる
+	float width = 0;        // 効きが 1 のままの幅
+	float inner = 0.25f;    // 画面の端から内側へ、この距離で 0 になる(Border だけ)
+	float outer = 0.25f;    // 外側へ(Border 以外では、中心や光源から離れる向きへ)
+	// 効きが 1 のときの倍率と、足す角度
+	float brightness = 2, size = 1, stretch = 1, rotation = 0;
+	std::array<float, 3> color{ 1, 1, 1 }; // sRGB の値。要素の色に掛ける
+};
 
 struct Element {
 	ElementType type = ElementType::Glow;
@@ -83,13 +106,20 @@ struct Element {
 	// 全体の設定に従うか
 	bool follow_brightness = true, follow_scale = true, follow_color = true;
 	uint32_t seed = 1;
-	std::string file; // 画像・動画のパス。Image のほか、Iris・Polygon・MultiIris・Orbs でも形の代わりに使う
+	// 画像・動画のパスか、ほかのオブジェクト(layer_file)。Image のほか、Iris・Polygon・MultiIris・Orbs・LensTexture でも形の代わりに使う
+	std::string file;
 	std::vector<ColorStop> gradient{ ColorStop{} }; // 1〜4色、位置の順
 	std::array<float, kMaxTypeParams> params{};
+	Trigger trigger;
 };
 
 // 種類の初期値で作る
 Element make_element(ElementType type);
+
+// 画像の代わりにほかのオブジェクトの絵を使うときの Element::file。layer は本体に表示される番号(1 から)
+std::string layer_file(int layer);
+// layer_file の形なら番号、違えば 0
+int file_layer(const std::string& file);
 
 // フレア全体の設定
 struct Global {
@@ -117,6 +147,7 @@ template <class T> struct FieldDesc {
 };
 const std::vector<FieldDesc<Element>>& common_fields();
 const std::vector<FieldDesc<Global>>& global_fields();
+const std::vector<FieldDesc<Trigger>>& trigger_fields();
 inline constexpr size_t kMaxTags = 16;
 inline constexpr float kMaxSeed = 999999;
 inline constexpr float kMaxOffset = 20; // offset・move の範囲(±)

@@ -6,12 +6,26 @@
 
 namespace flare {
 
-// 画像を粗い升目に縮めて、CPU へ持ってくる(光源を自動で作るため)。
+// 升目の value に入れるもの(shaders.h の GridCB と合わせる)
+enum class GridValue : int {
+	Light = 0, // 明るさ。升目より小さい光も残るように、明るい所を重くする
+	Alpha,     // 不透明度
+	Bright,    // 明るい所の割合
+	Dark,      // 暗い所の割合
+};
+struct GridRequest {
+	GridValue value = GridValue::Light;
+	int short_side = 128;               // 升目の、短い辺の数
+	float threshold = 0.5f, soft = 0.2f; // Bright と Dark: 分かれ目(sRGB の値)と、そのなだらかさ
+	bool opaque = false;                // 画像の不透明度を無視して、全体を不透明とみなす
+};
+
+// 画像を粗い升目に縮めて、CPU へ持ってくる(光源を自動で作る・隠れ具合を調べる)。
 // 縮めるのはコンピュートシェーダー。結果はそのフレームで使うので、GPU が終わるのを待つ
 class GridSampler {
 public:
 	// 失敗したら理由をログに出して false。画像がそのままでは読めなければ写しを作る
-	bool sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, int short_side, bool alpha, SampleGrid* out);
+	bool sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const GridRequest& request, SampleGrid* out);
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;

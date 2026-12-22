@@ -1,4 +1,4 @@
-// 光源の位置を決める: 座標・3D座標・ほかのオブジェクト・画像の明るい部分・形の輪郭
+// 光源の位置を決める: 座標・3D座標・ほかのオブジェクト・画像の明るい部分・形の輪郭。ものの後ろに隠れているかも、ここで調べる
 #include <windows.h>
 #include <cstdint>
 #include <cstddef>
@@ -21,21 +21,30 @@ namespace flare::host {
 
 namespace {
 
-constexpr const wchar_t* kResource = L"resource:LuminousFlareSource"; // フィルタ処理のあとに本体が捨てる
-
 bool same(const LightSnapshot& p, const LightSnapshot& q) {
 	const std::vector<LightSource>&a = p.lights, &b = q.lights;
-	if (a.size() != b.size() || p.found != q.found || p.view != q.view || std::memcmp(&p.camera, &q.camera, sizeof(Camera)) != 0 || std::memcmp(&p.to_image, &q.to_image, sizeof(Transform2D)) != 0) return false;
+	if (a.size() != b.size() || p.found != q.found || p.occluder != q.occluder || p.hidden.size() != q.hidden.size() || p.view != q.view || std::memcmp(&p.camera, &q.camera, sizeof(Camera)) != 0 || std::memcmp(&p.to_image, &q.to_image, sizeof(Transform2D)) != 0) return false;
 	for (size_t i = 0; i < a.size(); i++) {
 		if (std::fabs(a[i].x - b[i].x) > 0.05f || std::fabs(a[i].y - b[i].y) > 0.05f || std::fabs(a[i].brightness - b[i].brightness) > 0.002f || std::fabs(a[i].scale - b[i].scale) > 0.002f || a[i].tint != b[i].tint) return false;
 	}
+	for (size_t i = 0; i < p.hidden.size(); i++) if (std::fabs(p.hidden[i] - q.hidden[i]) > 0.002f) return false;
 	return true;
 }
 
-// 端での弱め方と「描く光源」
-void finish(std::vector<LightSource>* lights, const LightOptions& o, int width, int height) {
+// 隠れ具合・端での弱め方・「描く光源」
+void finish(std::vector<LightSource>* lights, const FlareSettings& s, const std::vector<float>& hidden, int width, int height) {
+	const LightOptions& o = s.source;
 	const float w = static_cast<float>(width), h = static_cast<float>(height);
-	for (LightSource& l : *lights) l.brightness *= edge_factor(l.x + w * 0.5f, l.y + h * 0.5f, w, h, o.edge);
+	for (size_t i = 0; i < lights->size(); i++) {
+		LightSource& l = (*lights)[i];
+		l.id = static_cast<uint32_t>(i);
+		l.brightness *= edge_factor(l.x + w * 0.5f, l.y + h * 0.5f, w, h, o.edge);
+		if (hidden.size() == lights->size()) {
+			l.brightness *= 1 - hidden[i] * std::clamp(s.occlusion.strength, 0.0f, 1.0f);
+			l.scale *= 1 - hidden[i] * std::clamp(s.occlusion.shrink, 0.0f, 1.0f);
+			if (l.brightness < 1e-4f) l.brightness = 0;
+		}
+	}
 	if (o.only <= 0) return;
 	const size_t i = static_cast<size_t>(o.only - 1);
 	if (i < lights->size()) *lights = { (*lights)[i] };
@@ -72,6 +81,12 @@ std::vector<LightSource> space_points(const FlareSettings& s, const Camera& came
 		place_light(&l, camera, point_at(s, i ? PointExtra + static_cast<int>(i) - 1 : static_cast<int>(PointLight)), &front, s.source.depth);
 		if (!to_image.apply(l.x, l.y, &l.x, &l.y)) l.brightness = 0;
 	}
+	return v;
+}
+std::vector<Point3> space_positions(const FlareSettings& s) {
+	std::vector<Point3> v{ point_at(s, PointLight) };
+	const int n = std::clamp(s.source.extra_count, 0, static_cast<int>(std::size(s.source.extra)));
+	for (int i = 0; i < n; i++) v.push_back(point_at(s, PointExtra + i));
 	return v;
 }
 
@@ -111,14 +126,15 @@ Transform2D screen_to_image(FILTER_PROC_VIDEO* video, const Camera& camera, cons
 }
 
 // 対象のオブジェクト。自動なら、すぐ上(番号の小さいほう)のレイヤーから探す
-OBJECT_HANDLE find_target(FILTER_PROC_VIDEO* video, int layer, int* found) {
+// above は、自動のときに探し始めるレイヤー(0 から数えた番号。これより上を探す)
+OBJECT_HANDLE find_target(FILTER_PROC_VIDEO* video, int layer, int* found, int above) {
 	if (!video->get_image_object) return nullptr;
 	if (layer > 0) {
 		*found = layer - 1;
 		OBJECT_HANDLE o = video->get_image_object(layer - 1, 0);
 		return o == video->object->handle ? nullptr : o; // 自分には付けられない
 	}
-	for (int l = video->object->effect_layer - 1; l >= 0; l--) {
+	for (int l = above - 1; l >= 0; l--) {
 		if (OBJECT_HANDLE o = video->get_image_object(l, 0)) {
 			*found = l;
 			return o;
@@ -127,10 +143,13 @@ OBJECT_HANDLE find_target(FILTER_PROC_VIDEO* video, int layer, int* found) {
 	return nullptr;
 }
 
+OBJECT_HANDLE find_target(FILTER_PROC_VIDEO* video, int layer, int* found) { return find_target(video, layer, found, video->object->effect_layer); }
+
 ID3D11Texture2D* copy_layer(FILTER_PROC_VIDEO* video, int number) {
 	const std::wstring name = L"layer:" + std::to_wstring(number) + L"+"; // + は、そのオブジェクトに足したフィルタも掛ける指定
-	if (!video->copy_image_resource || !video->get_image_resource_texture2d || !video->copy_image_resource(kResource, name.c_str())) return nullptr;
-	return video->get_image_resource_texture2d(kResource);
+	const std::wstring resource = L"resource:LuminousFlare" + std::to_wstring(number); // フィルタ処理のあとに本体が捨てる
+	if (!video->copy_image_resource || !video->get_image_resource_texture2d || !video->copy_image_resource(resource.c_str(), name.c_str())) return nullptr;
+	return video->get_image_resource_texture2d(resource.c_str());
 }
 
 // 画像リソース名 "layer:N" の N を 0 と 1 のどちらから数えるかは、SDK のヘッダに書かれていない。
@@ -145,6 +164,22 @@ int layer_base(FILTER_PROC_VIDEO* video) {
 	base = from_zero ? 0 : 1;
 	FINFO(L"レイヤーの画像の番号は %d から数えます", base.load());
 	return base;
+}
+
+// 光源を作る絵に、レイヤーのオブジェクトを使うか
+bool source_uses_layer(const LightOptions& o, bool has_image) {
+	return (o.kind == LightKind::Spots || o.kind == LightKind::Outline) && (o.layer > 0 || (o.kind == LightKind::Outline && !has_image));
+}
+// 隠すもののオブジェクト。レイヤーの絵を使わないときは nullptr
+OBJECT_HANDLE find_occluder(FILTER_PROC_VIDEO* video, const FlareSettings& s, bool has_image, int* layer) {
+	const OcclusionOptions& q = s.occlusion;
+	if (q.kind == OcclusionKind::None) return nullptr;
+	if (q.layer > 0) return find_target(video, q.layer, layer);
+	if (q.kind != OcclusionKind::Alpha || has_image) return nullptr;
+	// 光源を付けたオブジェクトには隠れないように、その上から探す
+	int above = video->object->effect_layer, source = 0;
+	if ((s.source.kind == LightKind::Object || source_uses_layer(s.source, has_image)) && find_target(video, s.source.layer, &source)) above = std::min(above, source);
+	return find_target(video, 0, layer, above);
 }
 
 void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, LightSnapshot* out) {
@@ -179,8 +214,9 @@ void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, LightSnapsh
 	out->offset = place.view(out->camera).then(out->to_image);
 	out->has_offset = true;
 	LightSource l;
-	const Point3 front = place.front();
-	place_light(&l, out->camera, place.apply({ o.offset_x, o.offset_y, 0 }), &front, o.depth);
+	const Point3 front = place.front(), at = place.apply({ o.offset_x, o.offset_y, 0 });
+	out->points = { at };
+	place_light(&l, out->camera, at, &front, o.depth);
 	if (!out->to_image.apply(l.x, l.y, &l.x, &l.y)) l.brightness = 0;
 	if (o.object_alpha) l.brightness *= std::clamp(p.alpha, 0.0f, 1.0f);
 	const float size = std::sqrt(std::fabs(p.sx * p.sy));
@@ -188,19 +224,19 @@ void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, LightSnapsh
 	out->lights.push_back(l);
 }
 
-void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const LightOptions& o, ID3D11Texture2D* image, LightSnapshot* out) {
+void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const LightOptions& o, ID3D11Texture2D* image, const LayerImages& layers, LightSnapshot* out) {
 	const bool outline = o.kind == LightKind::Outline;
 	ID3D11Texture2D* source = nullptr;
 	Transform2D place;       // 絵の中の位置から、画像の中の位置へ
 	Placement plane;         // レイヤーの絵の、3D での置き方
 	bool in_space = false;
-	if (o.layer > 0 || (outline && !image)) {
+	if (source_uses_layer(o, image != nullptr)) {
 		// レイヤーの絵。オブジェクトの置き方に合わせて動かす
 		int layer = 0;
 		OBJECT_HANDLE target = find_target(video, o.layer, &layer);
 		OBJECT_IMAGE_PARAM p;
 		if (target && image_param(video, target, 0, &p)) {
-			source = copy_layer(video, layer + layer_base(video));
+			source = layers.get(layer);
 			plane = placement(p);
 			in_space = true;
 			place = plane.view(out->camera).then(out->to_image);
@@ -212,7 +248,10 @@ void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSam
 		place = out->to_image;
 	}
 	SampleGrid grid;
-	out->found = source && sampler.sample(ctx, source, outline ? o.resolution * 2 : o.resolution, outline && o.outline_alpha, &grid);
+	GridRequest request;
+	request.short_side = outline ? o.resolution * 2 : o.resolution;
+	if (outline && o.outline_alpha) request.value = GridValue::Alpha;
+	out->found = source && sampler.sample(ctx, source, request, &grid);
 	if (!out->found) return;
 	D3D11_TEXTURE2D_DESC desc;
 	source->GetDesc(&desc);
@@ -221,8 +260,9 @@ void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSam
 		LightSource& l = out->lights[i];
 		const float x = (l.x - 0.5f) * static_cast<float>(desc.Width), y = (l.y - 0.5f) * static_cast<float>(desc.Height);
 		if (in_space) {
-			const Point3 front = plane.front();
-			place_light(&l, out->camera, plane.apply({ x, y, 0 }), &front, o.depth);
+			const Point3 front = plane.front(), at = plane.apply({ x, y, 0 });
+			out->points.push_back(at);
+			place_light(&l, out->camera, at, &front, o.depth);
 		}
 		if (!place.apply(x, y, &l.x, &l.y)) l.brightness = 0;
 		if (i == 0) {
@@ -234,6 +274,59 @@ void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSam
 	}
 }
 
+// 光源ごとに、隠すものとの重なりを調べる
+void resolve_occlusion(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const FlareSettings& s, ID3D11Texture2D* image, const LayerImages& layers, int width, int height, LightSnapshot* out) {
+	const OcclusionOptions& q = s.occlusion;
+	if (q.kind == OcclusionKind::None || out->lights.empty()) return;
+	out->hidden.assign(out->lights.size(), 0.0f);
+	ID3D11Texture2D* source = nullptr;
+	GridRequest request;
+	request.value = q.kind == OcclusionKind::Alpha ? GridValue::Alpha : q.kind == OcclusionKind::Bright ? GridValue::Bright : GridValue::Dark;
+	request.threshold = q.threshold;
+	request.soft = q.soft;
+	Transform2D place;
+	Placement plane;
+	float alpha = 1;
+	bool in_space = false;
+	int layer = 0;
+	if (OBJECT_HANDLE target = find_occluder(video, s, image != nullptr, &layer)) {
+		OBJECT_IMAGE_PARAM p;
+		if (image_param(video, target, 0, &p)) {
+			source = layers.get(layer);
+			plane = placement(p);
+			alpha = std::clamp(p.alpha, 0.0f, 1.0f);
+			in_space = true;
+			place = plane.view(out->camera).then(out->to_image);
+		}
+	} else if (q.layer == 0 && image) {
+		source = image; // 掛ける画像そのもの
+	} else if (q.layer == 0 && q.kind != OcclusionKind::Alpha && video->get_framebuffer_texture2d) {
+		source = video->get_framebuffer_texture2d(); // 下の絵
+		place = out->to_image;
+		request.opaque = true;
+	}
+	SampleGrid grid;
+	// 絵が真横を向いているときは、何も隠さない
+	out->occluder = source && place.invertible() && sampler.sample(ctx, source, request, &grid);
+	if (!out->occluder) return;
+	D3D11_TEXTURE2D_DESC desc;
+	source->GetDesc(&desc);
+	const Transform2D to_picture = place.inverse().then(Transform2D::place(0.5f, 0.5f, 0, 1.0f / static_cast<float>(desc.Width), 1.0f / static_cast<float>(desc.Height)));
+	const float radius = std::max(q.radius, 0.0f) * static_cast<float>(std::min(width, height));
+	const Point3 normal = plane.front();
+	for (size_t i = 0; i < out->lights.size(); i++) {
+		const LightSource& l = out->lights[i];
+		if (!(l.brightness > 0)) continue;
+		if (q.depth && in_space && out->points.size() == out->lights.size()) {
+			// カメラから光源へ向かう線が、隠すものの面と光源より手前で交わるときだけ隠れる
+			const Point3 ray = out->points[i] - out->camera.pos;
+			const double toward = normal.dot(ray), cross = normal.dot(plane.pos - out->camera.pos) / toward;
+			if (std::fabs(toward) > 1e-9 && cross > 1 + 0.5 / std::max(ray.length(), 1.0)) continue;
+		}
+		out->hidden[i] = covered(grid, to_picture, l.x, l.y, radius * l.scale) * alpha;
+	}
+}
+
 //--- 編集ウィンドウのための控え ---
 struct Remembered { int64_t object; LightSnapshot snapshot; };
 std::mutex g_mutex;
@@ -242,6 +335,30 @@ HWND g_notify = nullptr;
 UINT g_message = 0;
 
 } // namespace
+
+void LayerImages::collect(FILTER_PROC_VIDEO* video, const FlareSettings& settings, const FlareDef& flare, bool has_image) {
+	// 相手のオブジェクトにもフレアが付いていると、ここからもう一度描画に入る。互いに使い合っていても終わるようにする
+	static thread_local int depth = 0;
+	if (depth >= 2) return;
+	depth++;
+	const auto add = [&](int layer) {
+		if (layer < 0 || get(layer) || !video->get_image_object || !video->get_image_object(layer, 0)) return;
+		if (ID3D11Texture2D* t = copy_layer(video, layer + layer_base(video))) images_.push_back({ layer, t });
+	};
+	int layer = -1;
+	if (source_uses_layer(settings.source, has_image) && find_target(video, settings.source.layer, &layer)) add(layer);
+	if (find_occluder(video, settings, has_image, &layer)) add(layer);
+	for (const Element& e : flare.elements) {
+		const int n = e.visible ? file_layer(e.file) : 0;
+		if (n > 0 && find_target(video, n, &layer)) add(layer);
+	}
+	depth--;
+}
+
+ID3D11Texture2D* LayerImages::get(int layer) const {
+	for (const Image& i : images_) if (i.layer == layer) return i.texture.Get();
+	return nullptr;
+}
 
 PinnedPlane pin_to_screen(FILTER_PROC_VIDEO* video) {
 	PinnedPlane plane;
@@ -275,7 +392,7 @@ PinnedPlane pin_to_screen(FILTER_PROC_VIDEO* video) {
 
 void place_points(FlareSettings* s, const LightSnapshot& last, int width, int height) {
 	std::vector<LightSource> v = s->source.kind == LightKind::Space ? space_points(*s, last.camera, last.to_image) : points(*s);
-	finish(&v, s->source, width, height);
+	finish(&v, *s, last.hidden, width, height);
 	s->lights = std::move(v);
 }
 
@@ -296,27 +413,35 @@ void move_point(FlareSettings* s, const LightSnapshot& last, int point, float x,
 	}
 }
 
-LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const FlareSettings& s, ID3D11Texture2D* image, const PinnedPlane& plane, int width, int height) {
+LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, LightSamplers& samplers, const FlareSettings& s, ID3D11Texture2D* image, const LayerImages& layers, const PinnedPlane& plane, int width, int height) {
 	LightSnapshot out;
 	out.width = width;
 	out.height = height;
-	if (s.source.kind != LightKind::Point) {
+	if (needs_snapshot(s)) {
 		out.camera = current_camera(video, &out.view);
 		out.to_image = screen_to_image(video, out.camera, plane);
 	}
 	switch (s.source.kind) {
-	case LightKind::Space: out.lights = space_points(s, out.camera, out.to_image); break;
+	case LightKind::Space:
+		out.lights = space_points(s, out.camera, out.to_image);
+		out.points = space_positions(s);
+		break;
 	case LightKind::Object: resolve_object(video, s.source, &out); break;
 	case LightKind::Spots:
-	case LightKind::Outline: resolve_picture(video, ctx, sampler, s.source, image, &out); break;
+	case LightKind::Outline: resolve_picture(video, ctx, samplers.source, s.source, image, layers, &out); break;
 	default: out.lights = points(s); break;
 	}
-	finish(&out.lights, s.source, width, height);
+	resolve_occlusion(video, ctx, samplers.occluder, s, image, layers, width, height, &out);
+	finish(&out.lights, s, out.hidden, width, height);
 	return out;
 }
 
+int64_t object_id(FILTER_PROC_VIDEO* video) {
+	return video->edit && video->edit->get_object_id && video->object->handle ? video->edit->get_object_id(video->object->handle) : video->object->id;
+}
+
 void remember_lights(FILTER_PROC_VIDEO* video, const LightSnapshot& snapshot) {
-	const int64_t id = video->edit && video->edit->get_object_id && video->object->handle ? video->edit->get_object_id(video->object->handle) : video->object->id;
+	const int64_t id = object_id(video);
 	std::lock_guard<std::mutex> lock(g_mutex);
 	auto it = std::find_if(g_remembered.begin(), g_remembered.end(), [&](const Remembered& r) { return r.object == id; });
 	bool changed = true;
@@ -339,6 +464,11 @@ bool last_lights(int64_t object, LightSnapshot* out) {
 		return true;
 	}
 	return false;
+}
+
+void notify_drawn() {
+	std::lock_guard<std::mutex> lock(g_mutex);
+	if (g_notify) PostMessageW(g_notify, g_message, 0, 0);
 }
 
 void watch_lights(HWND notify, UINT message) {

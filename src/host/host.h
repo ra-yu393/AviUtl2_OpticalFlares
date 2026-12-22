@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "../flare/animate.h"
 #include "../flare/camera.h"
 #include "../gpu/flare_renderer.h"
 
@@ -83,6 +84,18 @@ struct LightOptions {
 	DepthParams depth;
 };
 
+// 光源をものの後ろに隠す。値は items.h の kOcclusionList と同じ
+enum class OcclusionKind : int { None = 0, Alpha, Bright, Dark };
+struct OcclusionOptions {
+	OcclusionKind kind = OcclusionKind::None;
+	int layer = 0;         // 1 から数えたレイヤー。0 なら自動
+	float radius = 0.03f;  // 光源の半径。1 = 画面の短い辺
+	float strength = 1;    // 0〜1。隠れたときの弱め方
+	float shrink = 0;      // 0〜1。隠れたときの縮め方
+	float threshold = 0.5f, soft = 0.2f; // 明るい所・暗い所の分かれ目
+	bool depth = true;     // 3D の光源は、手前にあるものだけに隠れる
+};
+
 // オブジェクトの項目の値(位置はシーンのピクセル、中心からのずれ)
 struct FlareSettings {
 	double light_x = -300, light_y = -200, light_z = 0; // light_z は種類が「3D座標」のときだけ使う
@@ -94,6 +107,9 @@ struct FlareSettings {
 	double time = 0;                           // オブジェクトの先頭からの秒
 	FinishParams finish;
 	LightOptions source;
+	OcclusionOptions occlusion;
+	FlickerParams flicker;
+	double twinkle = 0, twinkle_speed = 3;     // きらめきの量(0〜100)と、1秒あたりに変わる回数
 	std::optional<std::vector<LightSource>> lights; // 決まった光源(中心からのずれ)。無ければ light_x, light_y の1つ
 };
 // width x height の画像に描くときの値。zoom は縮小プレビュー用の倍率
@@ -125,7 +141,12 @@ struct LightSnapshot {
 	enum class View { Plain, Camera, Edit } view = View::Plain; // 標準の視点・カメラ制御・編集用の視点
 	Camera camera;
 	Transform2D to_image;    // 画面の位置から、フレアを描く画像の中の位置への変換
+	std::vector<Point3> points; // 3D での光源の位置(2D の光源なら空)。「描く光源」で選ぶ前の並び
+	std::vector<float> hidden;  // 光源ごとの隠れ具合 0〜1(調べていなければ空)。並びは points と同じ
+	bool occluder = true;       // 隠すもののオブジェクトや画像があったか
 };
+// 光源の決め方や隠れ具合が、描いてみないと決まらないか(描いたときの LightSnapshot を編集ウィンドウで使うか)
+inline bool needs_snapshot(const FlareSettings& s) { return s.source.kind != LightKind::Point || s.occlusion.kind != OcclusionKind::None; }
 // 種類が「座標」「3D座標」のときの光源を決めて settings.lights に入れる。カメラは最後に描いたときのもの
 void place_points(FlareSettings* settings, const LightSnapshot& last, int width, int height);
 // 「3D座標」の光源の点(PointLight か PointExtra + n)の、画像の中の位置。カメラより後ろなら false
@@ -152,9 +173,17 @@ enum FocusPoint : int { PointLight = 0, PointCenter, PointOffset, PointExtra };
 bool write_focus_point(int point, double x, double y, const double* z = nullptr);
 // 項目に値を書く。fallback は、リスト選択を名前で書けなかったときの番号
 bool write_focus_item(const wchar_t* name, const std::string& value, const std::string& fallback);
+// トラックバーの項目に値を書く。移動が付いていたら書かない
+bool write_focus_track(const wchar_t* name, double value);
 // 今のフレームで、各レイヤーにあるオブジェクト(選択中のフレア自身を除く)
 struct LayerEntry { int layer = 0; std::string name; };
 std::vector<LayerEntry> list_layers();
+
+// ほかのオブジェクトの絵の写し(要素の画像に使っているもの)。選択中のフレアが描かれるたびに取り直す
+bool wants_object_picture(int64_t object);
+void remember_object_picture(const std::string& file, const MediaFrame& frame);
+// watch_lights で頼まれた窓に、描き直すように伝える
+void notify_drawn();
 
 // 最後に描いたときの光源。まだ描いていなければ false
 bool last_lights(int64_t object, LightSnapshot* out);

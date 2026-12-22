@@ -48,6 +48,13 @@ const Source kSources[] = {
 {"type":"ring","name":"月のかさ","brightness":0.05,"size":0.95,"spectrum":0.35,"gradient":[[0,"#c0d0f0"]],"params":{"thickness":0.02,"soft_in":0.05,"soft_out":0.16}},
 {"type":"iris","name":"淡いゴースト","brightness":0.05,"size":0.22,"position":2,"chroma":0.2,"gradient":[[0,"#90b0f0"]],"params":{"roundness":1,"softness":0.2,"fill":0.6,"edge":0.4,"outline":0.1}}
 ]})JSON" },
+{ "太陽と空", R"JSON({"schema":1,"name":"画面の端で光る太陽","tags":["太陽","暖色","トリガー","動き"],"global":{"chroma":0.15},"elements":[
+{"type":"glow","name":"芯","brightness":4,"size":0.6,"gradient":[[0,"#ffffff"],[0.35,"#ffe0b4"],[1,"#ff9a4a"]],"params":{"core":0.06,"falloff":1.5}},
+{"type":"glow","name":"端で広がる光","brightness":0.16,"size":2.2,"gradient":[[0,"#ffe2b8"],[0.5,"#ff9a4c"],[1,"#b03a14"]],"params":{"core":0.12,"falloff":0.9},"trigger":{"type":"border","from":"light","inner":0.3,"outer":0.35,"brightness":7,"size":1.4}},
+{"type":"streak","name":"端で伸びる横線","brightness":0.25,"size":1.4,"gradient":[[0,"#fff4e0"],[1,"#ff8a40"]],"params":{"thickness":0.006,"taper":0.6,"falloff":3.6},"trigger":{"type":"border","from":"light","inner":0.25,"outer":0.3,"brightness":7,"size":2.4}},
+{"type":"shimmer","name":"筋","brightness":0.5,"size":1.2,"seed":24,"gradient":[[0,"#ffecd0"],[1,"#ff9850"]],"params":{"core":0.13,"falloff":1,"density":22,"contrast":0.65,"detail":0.6,"length_random":0.5},"trigger":{"type":"border","from":"light","inner":0.3,"outer":0.3,"brightness":2.5,"size":1.5}},
+{"type":"multi_iris","name":"端で赤くなるゴースト","brightness":0.08,"size":0.24,"position":1.3,"chroma":0.25,"seed":25,"gradient":[[0,"#ffd090"],[1,"#ffb070"]],"params":{"sides":7,"roundness":0.3,"count":10,"range":2.2,"size_random":0.8,"bright_random":0.7,"hue_random":0.4,"softness":0.06,"fill":0.7,"edge":0.4,"outline":0.4},"trigger":{"type":"border","width":0.02,"inner":0.2,"outer":0.2,"brightness":2.5,"color":"#ff7040"}}
+]})JSON" },
 { "アナモルフィック", R"JSON({"schema":1,"name":"青いアナモルフィック","tags":["青","横線","映画"],"global":{"chroma":0.1},"elements":[
 {"type":"streak","name":"主の横線","brightness":3,"size":3.8,"gradient":[[0,"#ffffff"],[0.12,"#a8d4ff"],[1,"#2a60ff"]],"params":{"thickness":0.0022,"taper":0.3,"falloff":3.2}},
 {"type":"streak","name":"横線のにじみ","brightness":0.35,"size":3.4,"gradient":[[0,"#7fb8ff"],[1,"#1a3cff"]],"params":{"thickness":0.014,"taper":0.6,"falloff":4}},
@@ -118,6 +125,21 @@ const Source kSources[] = {
 {"type":"shimmer","name":"拭き跡の筋","brightness":0.6,"size":1.8,"rotation":30,"seed":61,"gradient":[[0,"#ffffff"],[1,"#c8d0e0"]],"params":{"core":0.1,"falloff":1,"density":9,"contrast":0.9,"detail":0.8,"length_random":0.8}},
 {"type":"lens_texture","name":"ほこりと傷","brightness":0.35,"seed":77,"gradient":[[0,"#fff4e8"]],"params":{"dust":1.8,"scratch":1.6,"smudge":1.5,"reach":0.6}},
 {"type":"orbs","name":"水滴","brightness":0.1,"size":2.6,"seed":65,"gradient":[[0,"#ffffff"],[1,"#c0d8ff"]],"params":{"count":40,"orb_size":0.12,"reach":0.6,"softness":0.05,"edge":0.8,"outline":0.8}}
+]})JSON" },
+{ "レンズ", R"JSON({"schema":1,"name":"動きで変わる絞り","tags":["絞り","ゴースト","トリガー","動き"],"global":{"chroma":0.2},"elements":[
+{"type":"glow","name":"芯","brightness":5,"size":0.5,"gradient":[[0,"#ffffff"],[1,"#d8ecff"]],"params":{"core":0.07,"falloff":1.6}},
+{"type":"glow","name":"広い光","brightness":0.16,"size":2.2,"gradient":[[0,"#eef4ff"],[1,"#405088"]],"params":{"core":0.12,"falloff":0.95}},
+{"type":"glint","name":"光条","brightness":1.2,"size":0.9,"rotation":14,"gradient":[[0,"#ffffff"],[1,"#c8dcff"]],"params":{"count":7,"thickness":0.01,"taper":1.5,"falloff":4.6,"length_random":0.1,"bright_random":0.1,"angle_random":0}},
+{"type":"iris","name":"中心で開く絞り","brightness":0.1,"size":0.22,"position":1.6,"chroma":0.3,"gradient":[[0,"#80c8ff"],[1,"#a0ffe0"]],"params":{"sides":7,"roundness":0.2,"softness":0.04,"fill":0.5,"edge":0.6,"outline":0.6},"trigger":{"type":"center","from":"light","width":0.05,"outer":0.75,"brightness":1.6,"size":3,"rotation":40}},
+{"type":"iris","name":"大きな絞りの枠","brightness":0.06,"size":0.34,"position":2,"chroma":0.4,"gradient":[[0,"#a090ff"],[1,"#ffa0d8"]],"params":{"sides":7,"roundness":0.2,"softness":0.03,"fill":0.25,"edge":0.9,"outline":0.9,"outline_width":0.02},"trigger":{"type":"center","from":"light","width":0.05,"outer":0.75,"brightness":1.5,"size":2.6,"rotation":-40}},
+{"type":"multi_iris","name":"離れると消える列","brightness":0.12,"size":0.12,"position":1,"chroma":0.25,"seed":35,"gradient":[[0,"#c0e0ff"],[1,"#ffd0a0"]],"params":{"sides":7,"roundness":0.2,"count":9,"range":1.8,"size_random":0.7,"bright_random":0.5,"hue_random":0.6,"softness":0.06,"fill":0.7,"edge":0.4,"outline":0.4},"trigger":{"type":"light","width":0.1,"outer":0.7,"brightness":0,"invert":true}}
+]})JSON" },
+{ "レンズ", R"JSON({"schema":1,"name":"光を追う傷","tags":["傷","ほこり","放射","レンズ"],"global":{"chroma":0.1},"elements":[
+{"type":"glow","name":"芯","brightness":5,"size":0.55,"gradient":[[0,"#ffffff"],[1,"#ffe0b8"]],"params":{"core":0.08,"falloff":1.5}},
+{"type":"glow","name":"広い光","brightness":0.2,"size":2.6,"gradient":[[0,"#fff0dc"],[1,"#506090"]],"params":{"core":0.13,"falloff":0.9}},
+{"type":"lens_texture","name":"光を追う筋","brightness":0.26,"size":1.2,"seed":31,"align":true,"gradient":[[0,"#fff0d8"],[0.5,"#ffd8b0"],[1,"#8098d8"]],"params":{"dust":0,"scratch":0,"smudge":0,"rays":1,"reach":0.5,"falloff":1.6}},
+{"type":"lens_texture","name":"ほこりと糸くず","brightness":0.22,"seed":32,"gradient":[[0,"#ffe8cc"]],"params":{"dust":1,"scratch":1,"smudge":0.6,"fiber":0.7,"reach":0.45}},
+{"type":"iris","name":"反対側のゴースト","brightness":0.07,"size":0.24,"position":1.8,"chroma":0.3,"gradient":[[0,"#ffd0a0"],[1,"#ff9060"]],"params":{"sides":8,"roundness":0.5,"softness":0.05,"fill":0.5,"edge":0.6,"outline":0.4}}
 ]})JSON" },
 { "宇宙とSF", R"JSON({"schema":1,"name":"宇宙の恒星","tags":["青","星","十字"],"global":{"contrast":1.15},"elements":[
 {"type":"glow","name":"広い光","brightness":0.25,"size":2,"gradient":[[0,"#a8c8ff"],[0.5,"#3050d0"],[1,"#200a60"]],"params":{"core":0.1,"falloff":1}},

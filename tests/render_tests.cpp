@@ -222,7 +222,9 @@ void test_grid() {
 	box(500, 300, 502, 302, { 40, 40, 255, 0 }); // 升目より小さい、青い点
 	ctx->UpdateSubresource(t.Get(), 0, nullptr, px.data(), static_cast<UINT>(w * 4), 0);
 	SampleGrid grid;
-	CHECK(sampler.sample(ctx.Get(), t.Get(), 90, false, &grid) && grid.w == 160 && grid.h == 90);
+	GridRequest want;
+	want.short_side = 90;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), want, &grid) && grid.w == 160 && grid.h == 90);
 	SpotParams sp;
 	sp.threshold = 0.6f;
 	sp.use_color = 1;
@@ -233,16 +235,34 @@ void test_grid() {
 		CHECK(std::fabs(v[0].x * w - 120) < 1 && std::fabs(v[0].y * h - 100) < 1);
 		CHECK(std::fabs(v[1].x * w - 501) < 3 && std::fabs(v[1].y * h - 301) < 3 && v[1].tint[2] > 0.999f && v[1].tint[0] < 0.4f);
 	}
-	CHECK(sampler.sample(ctx.Get(), t.Get(), 180, true, &grid) && grid.h == 180);
+	want.short_side = 180;
+	want.value = GridValue::Alpha;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), want, &grid) && grid.h == 180);
 	OutlineParams op;
 	op.count = 8;
 	for (const LightSource& l : along_outline(grid, op)) { // 40x40 の四角の縁(角は少し丸くなる)
 		const float dx = std::fabs(l.x * w - 120), dy = std::fabs(l.y * h - 100);
 		CHECK(std::fabs(std::max(dx, dy) - 20) < 1.5f);
 	}
+	// 遮蔽に使う値: 明るい所・暗い所・不透明な所
+	const auto cell = [&](float x, float y) { return grid.value(static_cast<int>(x * grid.w / w), static_cast<int>(y * grid.h / h)); };
+	want = GridRequest{};
+	want.short_side = 90;
+	want.value = GridValue::Alpha;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), want, &grid) && cell(120, 100) > 0.99f && cell(300, 200) < 0.01f);
+	want.value = GridValue::Bright;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), want, &grid) && cell(120, 100) > 0.99f && cell(300, 200) < 0.01f);
+	want.value = GridValue::Dark;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), want, &grid) && cell(120, 100) < 0.01f && cell(300, 200) < 0.01f); // 透明な所は隠さない
+	want.opaque = true;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), want, &grid) && cell(120, 100) < 0.01f && cell(300, 200) > 0.99f);
+	want.threshold = 60 / 255.0f; // しきい値ちょうどなら半分
+	want.soft = 0.2f;
+	CHECK(sampler.sample(ctx.Get(), t.Get(), want, &grid));
+	CHECK_NEAR(cell(300, 200), 0.5, 0.05);
 	// 半端な大きさと、ほかの形式
 	auto f = texture(333, 77, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
-	CHECK(sampler.sample(ctx.Get(), f.Get(), 128, false, &grid) && grid.w == 333 && grid.h == 77 && find_spots(grid, sp).empty());
+	CHECK(sampler.sample(ctx.Get(), f.Get(), GridRequest{}, &grid) && grid.w == 333 && grid.h == 77 && find_spots(grid, sp).empty());
 }
 
 // 光源が2つなら、1つずつ描いて足したものと同じ
@@ -416,9 +436,20 @@ class FakeMedia : public MediaSource {
 public:
 	int reads = 0;
 	double last_time = 0;
+	ComPtr<ID3D11Texture2D> object; // 「layer:3」の絵
+	bool copy = false;
+	int copy_w = 0, copy_h = 0;
+	std::vector<uint8_t> copied; // 写しの左上の1ピクセル
+	ID3D11Texture2D* object_texture(const std::string& file) override { return file == "layer:3" ? object.Get() : nullptr; }
+	bool wants_copy(const std::string&) override { return copy; }
+	void take_copy(const std::string&, const MediaFrame& f) override {
+		copy_w = f.width; copy_h = f.height;
+		CHECK(f.premultiplied);
+		copied.assign(static_cast<const uint8_t*>(f.data), static_cast<const uint8_t*>(f.data) + 4);
+	}
 	bool read(const std::string& file, double time, int64_t have, const std::function<bool(const MediaFrame&)>& use) override {
 		last_time = time;
-		if (file == "missing") return false;
+		if (file == "missing" || file.compare(0, 6, "layer:") == 0) return false;
 		const int64_t index = file == "video" ? static_cast<int64_t>(time * 10) % 2 : 0;
 		if (index == have) return true;
 		reads++;
@@ -477,7 +508,100 @@ void test_media() {
 	d.elements[0].file = "image"; // 形の代わりに画像を使う
 	c = center();
 	CHECK(c[0] > 0.3f && c[1] < 0.05f);
+
+	// ほかのオブジェクトの絵。色には不透明度が掛けてあるので、二重に掛けない
+	d = single(ElementType::Image);
+	d.elements[0].file = "image";
+	const float full = center()[0];
+	const float half[4] = { 0.5f, 0, 0, 0.5f }, solid[4] = { 1, 0, 0, 1 };
+	d.elements[0].file = "layer:3";
+	fake.object = texture(1200, 600, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET, solid);
+	const float opaque = center()[0];
+	fake.object = texture(1200, 600, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET, half);
+	fake.copy = true;
+	c = center();
+	std::printf("  オブジェクトの絵: 画像 %.3f、不透明 %.3f、半透明 %.3f(写し %dx%d)\n", full, opaque, c[0], fake.copy_w, fake.copy_h);
+	CHECK_NEAR(opaque, full, 0.01);
+	// 半分の不透明度は、リニアで半分の明るさ
+	const auto linear = [](float v) { return srgb_to_linear(v); };
+	CHECK_NEAR(linear(c[0]) / linear(full), 0.5, 0.03);
+	CHECK(c[1] < 0.05f && fake.copy_w == 300 && fake.copy_h == 150);
+	CHECK(fake.copied.size() == 4 && std::abs(fake.copied[0] - 128) <= 2 && std::abs(fake.copied[3] - 128) <= 2);
+	fake.object = nullptr;
+	CHECK(center()[0] == 0); // そのフレームに無くても描画は続く
+
+	// レンズテクスチャに画像を使うと、画面全体に敷かれて、光源の近くだけ明るい
+	d = single(ElementType::LensTexture);
+	d.elements[0].file = "image";
+	d.elements[0].params[lens_texture::Reach] = 0.3f;
+	f = frame_for(320, 180, 0.1f, 0.5f);
+	const Image lens = draw(320, 180, d, f, fin);
+	CHECK(all_finite(lens) && lens.at(32, 90)[0] > lens.at(200, 90)[0] * 2 && lens.at(200, 90)[0] > lens.at(315, 5)[0] && lens.at(32, 90)[1] < 0.05f);
 	media = nullptr;
+}
+
+// レンズテクスチャの新しい項目
+void test_lens_texture() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	const auto sum = [](const Image& im) { double v = 0; for (size_t i = 0; i < im.px.size(); i += 4) v += im.px[i]; return v; };
+	FlareDef d = single(ElementType::LensTexture);
+	Element& e = d.elements[0];
+	FrameParams f = frame_for(480, 270, 0.4f, 0.5f);
+	const auto only = [&](int which) {
+		for (int i : { lens_texture::Dust, lens_texture::Scratch, lens_texture::Smudge, lens_texture::Fiber, lens_texture::Rays }) e.params[static_cast<size_t>(i)] = i == which ? 2.0f : 0.0f;
+	};
+	only(-1);
+	CHECK(sum(draw(480, 270, d, f, fin)) == 0);
+	for (int which : { static_cast<int>(lens_texture::Fiber), static_cast<int>(lens_texture::Rays) }) {
+		only(which);
+		const Image im = draw(480, 270, d, f, fin);
+		CHECK(all_finite(im) && sum(im) > 100);
+	}
+	// 筋は光源を中心に広がり、光源が動くと付いてくる
+	only(lens_texture::Rays);
+	const Image a = draw(480, 270, d, f, fin);
+	FrameParams g = frame_for(480, 270, 0.6f, 0.5f);
+	CHECK(a.at(192, 135)[0] < 0.02f && max_diff(a, draw(480, 270, d, g, fin)) > 0.2f);
+	// 減衰を強くすると、離れた所だけ暗くなる
+	only(lens_texture::Dust);
+	e.params[lens_texture::Falloff] = 0.5f;
+	const double wide = sum(draw(480, 270, d, f, fin));
+	e.params[lens_texture::Falloff] = 6;
+	CHECK(sum(draw(480, 270, d, f, fin)) < wide * 0.6);
+	// 光源の方へ回すと、光源の向きで模様が回る
+	e.params[lens_texture::Falloff] = 1;
+	f = frame_for(480, 270, 0.2f, 0.5f);
+	const Image level = draw(480, 270, d, f, fin);
+	e.align = true;
+	CHECK(max_diff(level, draw(480, 270, d, f, fin)) < 0.02f); // 光源が真左なら、元の向きのまま
+	f = frame_for(480, 270, 0.3f, 0.8f);
+	const Image turned = draw(480, 270, d, f, fin);
+	e.align = false;
+	CHECK(max_diff(turned, draw(480, 270, d, f, fin)) > 0.1f);
+}
+
+// きらめき: 量 0 なら時刻を変えても同じ。シェーダーで描く筋も、なめらかに変わる
+void test_twinkle() {
+	FinishParams fin;
+	fin.dither = false;
+	for (ElementType t : { ElementType::Glint, ElementType::Hoop, ElementType::Sparkle, ElementType::Shimmer, ElementType::SpikeBall }) {
+		const FlareDef d = single(t);
+		FrameParams f = frame_for(320, 180, 0.5f, 0.5f);
+		f.twinkle_phase = 5.2;
+		const Image plain = draw(320, 180, d, f, fin);
+		f.twinkle_phase = 9.4;
+		CHECK(max_diff(plain, draw(320, 180, d, f, fin)) == 0);
+		f.twinkle = 0.8f;
+		const Image a = draw(320, 180, d, f, fin);
+		f.twinkle_phase += 0.01;
+		const float step = max_diff(a, draw(320, 180, d, f, fin));
+		f.twinkle_phase += 1.3;
+		const float far_diff = max_diff(a, draw(320, 180, d, f, fin));
+		std::printf("  きらめき %s: 0.01 で %.3f / 1.3 で %.3f\n", type_desc(t).key, step, far_diff);
+		CHECK(all_finite(a) && step < 0.06f && far_diff > step * 2 && far_diff > 0.05f);
+	}
 }
 
 // 進行を変えると模様が変わる要素
@@ -534,7 +658,9 @@ int main(int argc, char** argv) {
 	test_extremes();
 	test_screen();
 	test_media();
+	test_lens_texture();
 	test_evolution();
+	test_twinkle();
 	test_state_guard();
 	return finish("render_tests");
 }

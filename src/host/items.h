@@ -49,6 +49,23 @@ inline constexpr const wchar_t* kResolution = L"光源::細かさ";
 inline constexpr const wchar_t* kEdgeFade = L"画面外::消えるまでの距離";
 inline constexpr const wchar_t* kEdgeWeaken = L"画面外::端で弱める";
 inline constexpr const wchar_t* kEdgeWidth = L"画面外::端の幅";
+inline constexpr const wchar_t* kOcclusion = L"遮蔽::隠し方";
+inline constexpr const wchar_t* kOcclusionLayer = L"遮蔽::レイヤー";
+inline constexpr const wchar_t* kOcclusionRadius = L"遮蔽::光源の大きさ";
+inline constexpr const wchar_t* kOcclusionThreshold = L"遮蔽::しきい値";
+inline constexpr const wchar_t* kOcclusionSoft = L"遮蔽::なだらかさ";
+inline constexpr const wchar_t* kOcclusionStrength = L"遮蔽::弱め方";
+inline constexpr const wchar_t* kOcclusionShrink = L"遮蔽::大きさも変える";
+inline constexpr const wchar_t* kOcclusionDepth = L"遮蔽::手前のものだけに隠れる";
+inline constexpr const wchar_t* kFlicker = L"ちらつき::種類";
+inline constexpr const wchar_t* kFlickerSpeed = L"ちらつき::速さ";
+inline constexpr const wchar_t* kFlickerAmount = L"ちらつき::量";
+inline constexpr const wchar_t* kFlickerIrregular = L"ちらつき::不規則さ";
+inline constexpr const wchar_t* kFlickerSize = L"ちらつき::大きさも変える";
+inline constexpr const wchar_t* kFlickerEach = L"ちらつき::光源ごとに変える";
+inline constexpr const wchar_t* kFlickerSeed = L"ちらつき::シード";
+inline constexpr const wchar_t* kTwinkle = L"ちらつき::きらめきの量";
+inline constexpr const wchar_t* kTwinkleSpeed = L"ちらつき::きらめきの速さ";
 inline constexpr const wchar_t* kDepthSize = L"カメラ::距離で大きさを変える";
 inline constexpr const wchar_t* kDepthBrightness = L"カメラ::距離で明るさを変える";
 inline constexpr const wchar_t* kDepthReference = L"カメラ::基準の距離";
@@ -69,6 +86,10 @@ inline FILTER_ITEM_SELECT::ITEM kSourceList[] = { { L"座標", 0 }, { L"3D座標
 inline FILTER_ITEM_SELECT::ITEM kExtraCountList[] = { { L"なし", 0 }, { L"1個", 1 }, { L"2個", 2 }, { L"3個", 3 }, { L"4個", 4 }, { L"5個", 5 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kOutlineByList[] = { { L"不透明度", 0 }, { L"明るさ", 1 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kOutlineRangeList[] = { { L"いちばん長い輪郭", 0 }, { L"すべての輪郭", 1 }, { nullptr, 0 } };
+// 値は OcclusionKind と同じ
+inline FILTER_ITEM_SELECT::ITEM kOcclusionList[] = { { L"隠さない", 0 }, { L"不透明な所", 1 }, { L"明るい所", 2 }, { L"暗い所", 3 }, { nullptr, 0 } };
+// 値は FlickerKind と同じ
+inline FILTER_ITEM_SELECT::ITEM kFlickerList[] = { { L"なし", 0 }, { L"なめらか", 1 }, { L"ぴくぴく", 2 }, { L"点滅", 3 }, { nullptr, 0 } };
 // 値は升目の短い辺の数
 inline FILTER_ITEM_SELECT::ITEM kResolutionList[] = { { L"粗い(速い)", 64 }, { L"標準", 128 }, { L"細かい", 256 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kColorModeList[] = { { L"掛ける", 0 }, { L"置き換え", 1 }, { nullptr, 0 } };

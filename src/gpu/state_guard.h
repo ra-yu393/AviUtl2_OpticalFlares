@@ -33,7 +33,7 @@ private:
 	ComPtr<ID3D11PixelShader> ps_;
 	ComPtr<ID3D11Buffer> ps_cb_;
 	ComPtr<ID3D11ShaderResourceView> ps_srv_[kSrv];
-	ComPtr<ID3D11SamplerState> ps_sampler_;
+	ComPtr<ID3D11SamplerState> ps_sampler_[2];
 	// GS/HS/DS(念のため外して戻す)
 	ComPtr<ID3D11GeometryShader> gs_;
 	ComPtr<ID3D11HullShader> hs_;

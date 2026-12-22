@@ -17,7 +17,9 @@ StateGuard::StateGuard(ID3D11DeviceContext* ctx) : ctx_(ctx) {
 	ID3D11ShaderResourceView* ps_srv[kSrv] = {};
 	ctx_->PSGetShaderResources(0, kSrv, ps_srv);
 	for (UINT i = 0; i < kSrv; i++) ps_srv_[i].Attach(ps_srv[i]);
-	ctx_->PSGetSamplers(0, 1, &ps_sampler_);
+	ID3D11SamplerState* ps_sampler[2] = {};
+	ctx_->PSGetSamplers(0, 2, ps_sampler);
+	for (size_t i = 0; i < 2; i++) ps_sampler_[i].Attach(ps_sampler[i]);
 
 	ctx_->GSGetShader(&gs_, nullptr, nullptr);
 	ctx_->HSGetShader(&hs_, nullptr, nullptr);
@@ -68,8 +70,8 @@ StateGuard::~StateGuard() {
 	ID3D11ShaderResourceView* ps_srv[kSrv];
 	for (UINT i = 0; i < kSrv; i++) ps_srv[i] = ps_srv_[i].Get();
 	ctx_->PSSetShaderResources(0, kSrv, ps_srv);
-	ID3D11SamplerState* ps_sampler = ps_sampler_.Get();
-	ctx_->PSSetSamplers(0, 1, &ps_sampler);
+	ID3D11SamplerState* const ps_sampler[2] = { ps_sampler_[0].Get(), ps_sampler_[1].Get() };
+	ctx_->PSSetSamplers(0, 2, ps_sampler);
 
 	ctx_->GSSetShader(gs_.Get(), nullptr, 0);
 	ctx_->HSSetShader(hs_.Get(), nullptr, 0);

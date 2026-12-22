@@ -243,6 +243,8 @@ bool FlareRenderer::init(ID3D11Device* device) {
 	sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
 	sd.MaxLOD = D3D11_FLOAT32_MAX;
 	if (FAILED(device_->CreateSamplerState(&sd, &sampler_))) return false;
+	sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_MIRROR;
+	if (FAILED(device_->CreateSamplerState(&sd, &mirror_sampler_))) return false;
 
 	D3D11_BLEND_DESC blend = {};
 	auto& rt = blend.RenderTarget[0];
@@ -360,7 +362,8 @@ bool FlareRenderer::draw_elements(ID3D11DeviceContext* ctx, const ColorSetup& co
 	ctx->VSSetShader(vs_element_.Get(), nullptr, 0);
 	ctx->VSSetConstantBuffers(0, 1, view_cb_.GetAddressOf());
 	ctx->PSSetConstantBuffers(0, 1, view_cb_.GetAddressOf());
-	ctx->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+	ID3D11SamplerState* const samplers[2] = { sampler_.Get(), mirror_sampler_.Get() };
+	ctx->PSSetSamplers(0, 2, samplers);
 	set_output(ctx, light_.rtv.Get(), light_.w, light_.h);
 
 	// 並び順を守りながら、同じ合成モード・形の種類・画像が続くところをまとめて描く

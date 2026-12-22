@@ -1,6 +1,7 @@
 // データ構造・JSON・色・四角形の一覧の試験(GPU も Windows も使わない)
 #include "check.h"
 #include "editor/document.h"
+#include "flare/animate.h"
 #include "flare/camera.h"
 #include "flare/color.h"
 #include "flare/json.h"
@@ -640,7 +641,177 @@ static void test_lights() {
 	CHECK(many.empty());
 }
 
+// ちらつき・きらめき: 0〜1 に収まり、時刻だけで決まり、光源ごとに違う
+static void test_flicker() {
+	FlickerParams p;
+	CHECK(flicker_level(p, 1.23, 0) == 1); // 種類が「なし」なら元の明るさのまま
+	for (FlickerKind kind : { FlickerKind::Smooth, FlickerKind::Twitch, FlickerKind::Blink }) {
+		p.kind = kind;
+		float lo = 1, hi = 0, jump = 0, other = 0, sum = 0, last = flicker_level(p, -2, 0);
+		const int n = 6000;
+		for (int i = 0; i < n; i++) {
+			const double t = -2 + i * 0.002;
+			const float v = flicker_level(p, t, 0);
+			CHECK(v >= 0 && v <= 1 && v == flicker_level(p, t, 0));
+			lo = std::min(lo, v); hi = std::max(hi, v); sum += v / n;
+			jump = std::max(jump, std::fabs(v - last));
+			other = std::max(other, std::fabs(v - flicker_level(p, t, 1)));
+			last = v;
+		}
+		std::printf("  ちらつき %d: %.2f〜%.2f 平均 %.2f、1回の変化 %.3f\n", static_cast<int>(kind), lo, hi, sum, jump);
+		CHECK(lo < 0.15f && hi > 0.85f && sum > 0.25f && sum < 0.85f && other > 0.5f);
+		if (kind == FlickerKind::Smooth) CHECK(jump < 0.08f);
+		if (kind == FlickerKind::Twitch) CHECK(jump < 0.3f);
+		p.each = false;
+		CHECK(flicker_level(p, 0.77, 0) == flicker_level(p, 0.77, 5) && flicker_level(p, 0.77, 5, 3.5f) == flicker_level(p, 0.77, 5));
+		p.each = true;
+		bool differs = false;
+		FlickerParams q = p;
+		q.seed = 2;
+		for (int i = 0; i < 100; i++) differs |= flicker_level(p, i * 0.1, 0) != flicker_level(q, i * 0.1, 0);
+		CHECK(differs);
+		for (double bad : { static_cast<double>(NAN), static_cast<double>(INFINITY), 1e300 }) CHECK(flicker_level(p, bad, 0) == 1);
+	}
+	// 不規則さ 0 の点滅は、同じ間隔で点いて消える
+	p.kind = FlickerKind::Blink; p.irregular = 0; p.speed = 4; p.each = false;
+	for (int i = 0; i < 40; i++) CHECK(flicker_level(p, i / 8.0 + 0.01, 0) == (i % 2 ? 0.0f : 1.0f));
+
+	float jump = 0, last = twinkle_level(3, 7, 0);
+	for (int i = 0; i < 4000; i++) {
+		const float v = twinkle_level(3, 7, i * 0.005);
+		CHECK(v >= 0 && v <= 1);
+		jump = std::max(jump, std::fabs(v - last));
+		last = v;
+	}
+	CHECK(jump < 0.02f && twinkle_level(3, 7, 4.4) != twinkle_level(3, 8, 4.4));
+	CHECK(std::isfinite(twinkle_level(3, 7, NAN)));
+}
+
+// 要素への効き方: 0 なら今までと同じ、上げると1本ずつ明るさが変わる
+static void test_twinkle_layout() {
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	std::vector<Instance> plain, now, later;
+	for (ElementType type : { ElementType::Glint, ElementType::MultiGlint, ElementType::SpikeBall, ElementType::Sparkle, ElementType::Hoop, ElementType::Shimmer }) {
+		FlareDef d;
+		d.elements = { make_element(type) };
+		FrameParams f;
+		f.light[0] = 960; f.light[1] = 540; f.center[0] = 960; f.center[1] = 540;
+		f.twinkle_phase = 3.3;
+		build_instances(d, f, color, 1920, 1080, {}, &plain);
+		f.twinkle_phase = 8.1;
+		build_instances(d, f, color, 1920, 1080, {}, &now);
+		CHECK(!plain.empty() && plain.size() == now.size());
+		const bool shader = type == ElementType::Hoop || type == ElementType::Shimmer; // 筋ごとの計算は GPU でする
+		if (!shader) CHECK(std::memcmp(plain.data(), now.data(), plain.size() * sizeof(Instance)) == 0);
+		f.twinkle = 1;
+		build_instances(d, f, color, 1920, 1080, {}, &now);
+		f.twinkle_phase = 9.7;
+		build_instances(d, f, color, 1920, 1080, {}, &later);
+		CHECK(!now.empty() && (now.size() != later.size() || std::memcmp(now.data(), later.data(), now.size() * sizeof(Instance)) != 0));
+	}
+}
+
+static void test_trigger() {
+	TriggerSpace s;
+	s.width = 1920; s.height = 1080; s.unit = 1080;
+	s.light[0] = 100; s.light[1] = 540; s.center[0] = 960; s.center[1] = 540;
+	Trigger t;
+	CHECK(trigger_amount(t, 0, 0, s) == 0); // なし
+	t.type = TriggerType::Border;
+	t.inner = 0.25f; t.outer = 0.5f;
+	CHECK_NEAR(trigger_level(t, 0, 540, s), 1, 1e-6);
+	CHECK_NEAR(trigger_level(t, 1920, 1080, s), 1, 1e-6);
+	CHECK_NEAR(trigger_level(t, 135, 540, s), 0.5, 1e-5);   // 内側 0.125
+	CHECK_NEAR(trigger_level(t, 270, 540, s), 0, 1e-6);
+	CHECK_NEAR(trigger_level(t, 960, -270, s), 0.5, 1e-5);  // 外側 0.25
+	CHECK_NEAR(trigger_level(t, 960, -540, s), 0, 1e-6);
+	t.width = 0.1f;
+	CHECK_NEAR(trigger_level(t, 108, 540, s), 1, 1e-6);
+	t.invert = true;
+	CHECK_NEAR(trigger_level(t, 960, 540, s), 1, 1e-6);
+	CHECK_NEAR(trigger_level(t, 0, 540, s), 0, 1e-6);
+	t = Trigger{};
+	t.type = TriggerType::Center; t.outer = 0; t.width = 0.2f;
+	CHECK(trigger_level(t, 960 + 215, 540, s) == 1 && trigger_level(t, 960 + 217, 540, s) == 0);
+	t.by_light = true;
+	CHECK(trigger_amount(t, 960, 540, s) == 0); // 測るのは光源の位置
+	t.type = TriggerType::Light;
+	CHECK(trigger_amount(t, 100, 540, s) == 1 && trigger_amount(t, 960, 540, s) == 0); // 光源からの距離は要素の位置で測る
+	CHECK(trigger_amount(t, NAN, 0, s) == 0);
+
+	// 保存して読み直しても同じ。知らない種類は飛ばす
+	FlareDef a, b;
+	Element e = make_element(ElementType::Iris);
+	e.trigger = { TriggerType::Center, true, true, 0.05f, 0.3f, 0.6f, 3, 1.5f, 2, -30, { 1, 0.4f, 0.2f } };
+	a.elements = { e, make_element(ElementType::Glow) };
+	const std::string text = save_flare(a);
+	CHECK(load_flare(text, &b).skipped == 0 && save_flare(b) == text);
+	const Trigger& r = b.elements[0].trigger;
+	CHECK(r.type == TriggerType::Center && r.by_light && r.invert && r.size == 1.5f && r.rotation == -30 && r.color == e.trigger.color);
+	CHECK(b.elements[1].trigger.type == TriggerType::None && text.find("\"trigger\"") == text.rfind("\"trigger\"")); // 使わない要素には書かない
+	const LoadReport report = load_flare(R"({"schema":1,"elements":[{"type":"glow","trigger":{"type":"magic","swirl":1,"size":99}}]})", &b);
+	CHECK(report.ok && report.skipped == 2 && report.fixed == 1 && b.elements[0].trigger.type == TriggerType::None);
+
+	// 四角形への効き方
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	FrameParams f;
+	f.light[0] = 960; f.light[1] = 540; f.center[0] = 960; f.center[1] = 540;
+	std::vector<Instance> plain, out;
+	FlareDef d;
+	d.elements = { make_element(ElementType::Glow) };
+	build_instances(d, f, color, 1920, 1080, {}, &plain);
+	Trigger& on = d.elements[0].trigger;
+	on.type = TriggerType::Center; on.brightness = 3; on.size = 2; on.color = { 1, 0, 0 };
+	build_instances(d, f, color, 1920, 1080, {}, &out);
+	CHECK(plain.size() == 1 && out.size() == 1);
+	CHECK_NEAR(out[0].lmax[0], plain[0].lmax[0] * 2, 1e-2);
+	CHECK_NEAR(out[0].color[0][0], plain[0].color[0][0] * 3, 1e-3);
+	CHECK_NEAR(out[0].color[0][1], 0, 1e-6);
+	f.light[0] = 0; // 範囲の外では、付けていないときと同じ
+	build_instances(d, f, color, 1920, 1080, {}, &out);
+	d.elements[0].trigger = Trigger{};
+	build_instances(d, f, color, 1920, 1080, {}, &plain);
+	CHECK(out.size() == 1 && std::memcmp(&out[0], &plain[0], sizeof(Instance)) == 0);
+	// たくさんのアイリスは、1枚ずつ自分の位置で効く
+	d.elements = { make_element(ElementType::MultiIris) };
+	f.light[0] = 200;
+	build_instances(d, f, color, 1920, 1080, {}, &plain);
+	d.elements[0].trigger.type = TriggerType::Border;
+	d.elements[0].trigger.brightness = 5;
+	build_instances(d, f, color, 1920, 1080, {}, &out);
+	size_t same = 0, brighter = 0;
+	CHECK(out.size() == plain.size());
+	for (size_t i = 0; i < std::min(out.size(), plain.size()); i++) (out[i].color[0][0] > plain[i].color[0][0] * 1.01f ? brighter : same)++;
+	std::printf("  端のトリガー: %zu 枚が明るく、%zu 枚はそのまま\n", brighter, same);
+	CHECK(same > 0 && brighter > 0);
+}
+
+// ほかのオブジェクトを指す名前と、隠れている割合
+static void test_covered() {
+	CHECK(layer_file(12) == "layer:12" && file_layer("layer:12") == 12);
+	for (const char* bad : { "", "layer:", "layer:x", "layer:1x", "layer:-1", "layer:99999", "C:\\layer:1", "layer" }) CHECK(file_layer(bad) == 0);
+
+	SampleGrid g;
+	g.w = 40; g.h = 20;
+	g.cells.assign(40 * 20 * 4, 0.0f);
+	for (int y = 0; y < 20; y++) for (int x = 20; x < 40; x++) g.cells[static_cast<size_t>(y * 40 + x) * 4 + 3] = 1; // 右半分が隠す
+	Transform2D to; // 400x200 の画像、左上が原点
+	to = Transform2D::place(0, 0, 0, 1.0f / 400, 1.0f / 200);
+	CHECK_NEAR(covered(g, to, 50, 100, 20), 0, 1e-6);
+	CHECK_NEAR(covered(g, to, 300, 100, 20), 1, 1e-6);
+	CHECK_NEAR(covered(g, to, 200, 100, 40), 0.5, 0.03);
+	CHECK_NEAR(covered(g, to, 500, 100, 20), 0, 1e-6); // 絵の外
+	CHECK_NEAR(covered(g, to, 400, 100, 40), 0.5, 0.05); // 半分だけ絵の外
+	CHECK(covered(g, to, 300, 100, 0) == 1 && covered(g, to, NAN, 0, 5) == 0 && covered({}, to, 0, 0, 5) == 0);
+	float last = 0;
+	for (int x = 100; x <= 300; x += 5) { const float v = covered(g, to, static_cast<float>(x), 100, 60); CHECK(v >= last - 0.02f); last = v; } // 近づくほど隠れる
+}
+
 int main() {
+	test_flicker();
+	test_twinkle_layout();
+	test_trigger();
+	test_covered();
 	test_spots();
 	test_outline();
 	test_edge();

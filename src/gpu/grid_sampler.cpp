@@ -3,6 +3,7 @@
 #include "shaders.h"
 #include "../core/log.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace flare {
@@ -11,6 +12,7 @@ namespace {
 struct GridCB {
 	int size[4];
 	int opt[4];
+	float val[4];
 };
 } // namespace
 
@@ -25,7 +27,7 @@ bool GridSampler::init(ID3D11Device* device) {
 	bd.Usage = D3D11_USAGE_DEFAULT;
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	if (!code || FAILED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs_)) || FAILED(device->CreateBuffer(&bd, nullptr, &cb_))) {
-		FERR(L"光源を自動で作るためのシェーダーを用意できません");
+		FERR(L"絵を調べるためのシェーダーを用意できません");
 		return false;
 	}
 	failed_ = false;
@@ -52,7 +54,7 @@ bool GridSampler::plan(int w, int h) {
 	return true;
 }
 
-bool GridSampler::sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, int short_side, bool alpha, SampleGrid* out) {
+bool GridSampler::sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const GridRequest& request, SampleGrid* out) {
 	*out = SampleGrid{};
 	ComPtr<ID3D11Device> device;
 	image->GetDevice(&device);
@@ -60,13 +62,13 @@ bool GridSampler::sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, int s
 	D3D11_TEXTURE2D_DESC desc;
 	image->GetDesc(&desc);
 	const auto give_up = [&](const wchar_t* why) {
-		if (!warned_) FERR(L"光源を自動で作れません: %ls(%ux%u %ls)", why, desc.Width, desc.Height, dxgi_format_name(desc.Format));
+		if (!warned_) FERR(L"絵を調べられません: %ls(%ux%u %ls)", why, desc.Width, desc.Height, dxgi_format_name(desc.Format));
 		warned_ = true; // 毎フレーム同じログを出さない
 		return false;
 	};
 	if (desc.SampleDesc.Count != 1) return give_up(L"マルチサンプルの画像は読めません");
 	int gw, gh;
-	grid_size(static_cast<int>(desc.Width), static_cast<int>(desc.Height), short_side, &gw, &gh);
+	grid_size(static_cast<int>(desc.Width), static_cast<int>(desc.Height), request.short_side, &gw, &gh);
 	if (!plan(gw, gh)) return give_up(L"作業用の画像を確保できません");
 
 	// 本体の画像は描き込み先として使われていることがあるので、いつも写しから読む
@@ -89,7 +91,8 @@ bool GridSampler::sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, int s
 	}
 	ctx->CopySubresourceRegion(copy_.Get(), 0, 0, 0, 0, image, 0, nullptr);
 
-	const GridCB cb = { { gw, gh, static_cast<int>(desc.Width), static_cast<int>(desc.Height) }, { alpha ? 1 : 0, 0, 0, 0 } };
+	const float half = std::max(request.soft, 0.01f) * 0.5f;
+	const GridCB cb = { { gw, gh, static_cast<int>(desc.Width), static_cast<int>(desc.Height) }, { static_cast<int>(request.value), request.opaque ? 1 : 0, 0, 0 }, { request.threshold - half, request.threshold + half, 0, 0 } };
 	ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &cb, 0, 0);
 	ctx->CSSetShader(cs_.Get(), nullptr, 0);
 	ctx->CSSetConstantBuffers(0, 1, cb_.GetAddressOf());

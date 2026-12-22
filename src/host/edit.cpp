@@ -5,6 +5,8 @@
 #include <plugin2.h>
 #include <filter2.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +21,8 @@
 namespace flare::host {
 
 namespace {
+
+std::atomic<int64_t> g_focus_object{ 0 }; // 編集ウィンドウで見ているフレア
 
 // 選択中のオブジェクトが持っているフレアのエフェクト名(無ければ nullptr)
 const wchar_t* our_effect(EDIT_SECTION* e, OBJECT_HANDLE o) {
@@ -230,14 +234,47 @@ bool read_focus_values(FocusValues* out) {
 		track(item::kFacing, &facing);
 		track(item::kSpread, &spread);
 		o.depth = { static_cast<float>(size / 100), static_cast<float>(dim / 100), static_cast<float>(reference), static_cast<float>(facing / 100), static_cast<float>(spread) };
+		OcclusionOptions& q = s.occlusion;
+		q.kind = static_cast<OcclusionKind>(select(item::kOcclusion, item::kOcclusionList, 0));
+		const auto ratio = [&](const wchar_t* name, float* v) {
+			double percent = *v * 100.0;
+			track(name, &percent);
+			*v = static_cast<float>(percent / 100);
+		};
+		double hide_layer = 0;
+		track(item::kOcclusionLayer, &hide_layer);
+		q.layer = static_cast<int>(hide_layer);
+		ratio(item::kOcclusionRadius, &q.radius);
+		ratio(item::kOcclusionThreshold, &q.threshold);
+		ratio(item::kOcclusionSoft, &q.soft);
+		ratio(item::kOcclusionStrength, &q.strength);
+		ratio(item::kOcclusionShrink, &q.shrink);
+		FlickerParams& k = s.flicker;
+		k.kind = static_cast<FlickerKind>(select(item::kFlicker, item::kFlickerList, 0));
+		double speed = k.speed, seed = k.seed;
+		track(item::kFlickerSpeed, &speed);
+		track(item::kFlickerSeed, &seed);
+		k.speed = static_cast<float>(speed);
+		k.seed = static_cast<uint32_t>(std::max(seed, 0.0));
+		ratio(item::kFlickerAmount, &k.amount);
+		ratio(item::kFlickerIrregular, &k.irregular);
+		ratio(item::kFlickerSize, &k.size);
+		k.each = text(item::kFlickerEach) != "0";
+		track(item::kTwinkle, &s.twinkle);
+		track(item::kTwinkleSpeed, &s.twinkle_speed);
 		// 自動で決まる光源とカメラは、本体が最後に描いたときのものを使う
-		c.out->has_snapshot = o.kind != LightKind::Point && last_lights(c.out->object, &c.out->snapshot);
+		c.out->has_snapshot = needs_snapshot(s) && last_lights(c.out->object, &c.out->snapshot);
 		if (o.kind == LightKind::Point || o.kind == LightKind::Space) place_points(&s, c.out->snapshot, c.out->scene_w, c.out->scene_h);
 		else if (c.out->has_snapshot) s.lights = c.out->snapshot.lights;
 		c.out->json = text(item::kData);
 		c.out->valid = true;
 	});
+	g_focus_object = ok && out->valid ? out->object : 0;
 	return ok && out->valid;
+}
+
+bool wants_object_picture(int64_t object) {
+	return object != 0 && object == g_focus_object && (!g_edit->get_edit_state || g_edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_EDIT);
 }
 
 bool write_focus_point(int point, double x, double y, const double* z) {
@@ -275,6 +312,28 @@ bool write_focus_item(const wchar_t* name, const std::string& value, const std::
 		const wchar_t* eff = our_effect(edit, obj);
 		if (!eff) return;
 		p.done = edit->set_object_item_value(obj, eff, p.name, p.value.c_str()) || (!p.fallback.empty() && edit->set_object_item_value(obj, eff, p.name, p.fallback.c_str()));
+		if (!p.done) FERR(L"「%ls」に書き込めません", p.name);
+	});
+	if (!ok) FWARN(L"%ls", kBusy);
+	return ok && p.done;
+}
+
+bool write_focus_track(const wchar_t* name, double value) {
+	struct P { const wchar_t* name; double value; bool done; } p{ name, value, false };
+	const bool ok = g_edit->call_edit_section_param(&p, [](void* param, EDIT_SECTION* edit) {
+		auto& p = *static_cast<P*>(param);
+		OBJECT_HANDLE obj = edit->get_focus_object();
+		const wchar_t* eff = our_effect(edit, obj);
+		if (!eff) return;
+		// 移動が付いた項目に1つの値を書くと移動が消えるので、付いていたら書かない
+		TRACK_INFO ti = {};
+		if (edit->get_object_track_info(obj, eff, p.name, &ti, sizeof(ti)) && ti.mode) {
+			FWARN(L"「%ls」に移動が付いているので、窓からは変えません(本体の設定項目を使ってください)", p.name);
+			return;
+		}
+		char text[32];
+		std::snprintf(text, sizeof(text), "%.2f", p.value);
+		p.done = edit->set_object_item_value(obj, eff, p.name, text);
 		if (!p.done) FERR(L"「%ls」に書き込めません", p.name);
 	});
 	if (!ok) FWARN(L"%ls", kBusy);

@@ -1,5 +1,8 @@
 #pragma once
 #include <windows.h>
+#include <cstddef>
+#include <cstdint>
+#include <filter2.h>
 #include <deque>
 #include <functional>
 #include <map>
@@ -77,6 +80,20 @@ private:
 	Point3 focused_point(int point) const; // 「3D座標」の光源の、項目の値
 	void set_point(int point, double x, double y, bool done);
 	void source_properties();
+	void occlusion_properties();
+	void flicker_properties();
+	void trigger_overlay(const Element& e, ImVec2 a, ImVec2 b, ImVec2 light, ImVec2 center, float unit);
+	// オブジェクトの設定項目の1行。変えたら、画面を描き終わってから本体に書く
+	void item_label(const char* label);
+	void item_note(const char* text);
+	int item_select(const char* label, const wchar_t* name, const FILTER_ITEM_SELECT::ITEM* list, int now);
+	bool item_track(const char* label, const wchar_t* name, double* value, double min, double max, const char* format, const char* zero = nullptr);
+	bool item_percent(const char* label, const wchar_t* name, float* value, float max = 1, const char* zero = nullptr);
+	bool item_check(const char* label, const wchar_t* name, bool* value);
+	bool item_layer(const char* label, const wchar_t* name, int* layer, const char* automatic);
+	// レイヤーの一覧を開く。選んだら番号(1 から)、選ばなければ -1
+	int layer_choices(int now);
+	std::string layer_label(int layer) const;
 	View make_view(const FlareDef& flare);
 
 	Graphics gfx_;
@@ -111,7 +128,8 @@ private:
 	bool playing_ = false;
 	double play_time_ = 0;
 	int drag_point_ = -1;  // 動かしている点(host::FocusPoint)。無ければ -1
-	std::vector<host::LayerEntry> layers_; // 光源を付ける相手の候補
+	std::vector<host::LayerEntry> layers_; // 光源を付ける相手・隠すもの・画像にするオブジェクトの候補
+	bool show_trigger_ = true;             // トリガーの範囲をプレビューに出す
 	FlareDef trial_;       // 試し見しているプリセット
 	bool trying_ = false;
 	uint64_t trial_revision_ = 0;
