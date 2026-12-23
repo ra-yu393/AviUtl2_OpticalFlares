@@ -12,6 +12,7 @@
 #include <imgui.h>
 #include <backends/imgui_impl_dx11.h>
 #include <backends/imgui_impl_win32.h>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,7 @@ enum : UINT {
 };
 enum : UINT_PTR { TIMER_DRAW = 1, TIMER_SYNC = 2, TIMER_RETRY = 3 };
 constexpr UINT kDrawInterval = 16, kSyncDelay = 50, kRetryInterval = 500;
+constexpr double kInputGap = 6;  // 入力ですぐに描くとき、前の描画の終わりから空けるミリ秒(本体の処理が止まらないように)
 constexpr int kSettleFrames = 4; // 入力が止まってから描き続ける回数(ImGui は結果が次のフレームに出る)
 
 struct State {
@@ -49,7 +51,9 @@ struct State {
 	bool ready = false;
 	bool busy = false;          // 描画中・ダイアログ表示中(その間に来た WM_PAINT などで入れ子に描かない)
 	bool frame_changed = false; // まだ伝えていない変化
+	bool timer = false;         // TIMER_DRAW が動いている
 	int frames = 0;
+	std::chrono::steady_clock::time_point drawn; // 前の描画が終わった時刻
 };
 State g;
 
@@ -91,19 +95,30 @@ void draw_frame() {
 	if (g.ready) g.editor.run_deferred();
 	g.busy = false;
 	if (g.frames > 0) g.frames--;
+	g.drawn = std::chrono::steady_clock::now();
 }
 
 // 入力や変化があったので、しばらく描く
 void wake() {
 	g.frames = kSettleFrames;
-	if (g.ready) SetTimer(g.hwnd, TIMER_DRAW, kDrawInterval, nullptr);
+	// 動いているタイマーに SetTimer をすると、待ち時間が最初からになる。マウスが動いている間ずっと描けなくなるので、止まっているときだけ始める
+	if (g.ready && !g.timer) g.timer = SetTimer(g.hwnd, TIMER_DRAW, kDrawInterval, nullptr) != 0;
+}
+
+// 入力があったとき。タイマーを待たずに描いて、マウスに遅れないようにする
+void wake_by_input() {
+	wake();
+	if (g.ready && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g.drawn).count() >= kInputGap) InvalidateRect(g.hwnd, nullptr, FALSE);
 }
 
 void on_timer(UINT_PTR id) {
 	switch (id) {
 	case TIMER_DRAW:
 		draw_frame();
-		if (!g.busy && g.frames <= 0 && !(g.ready && IsWindowVisible(g.hwnd) && (g.editor.animating() || ImGui::GetIO().WantTextInput))) KillTimer(g.hwnd, TIMER_DRAW);
+		if (!g.busy && g.frames <= 0 && !(g.ready && IsWindowVisible(g.hwnd) && (g.editor.animating() || ImGui::GetIO().WantTextInput))) {
+			KillTimer(g.hwnd, TIMER_DRAW);
+			g.timer = false;
+		}
 		break;
 	case TIMER_SYNC:
 		if (!g.ready || g.busy) break; // タイマーは残し、次に来たときに行う
@@ -160,7 +175,7 @@ bool is_input(UINT msg) {
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	if (g.imgui) {
-		if (is_input(msg)) wake();
+		if (is_input(msg)) wake_by_input();
 		if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) SetFocus(hwnd); // キー入力を受けるため
 		if (const LRESULT r = ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return r;
 	}

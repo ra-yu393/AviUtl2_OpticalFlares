@@ -3,6 +3,7 @@
 // 窓の試験は本物のマウスとキーの入力で動かすので、実行中はほかの操作をしないこと
 #include <windows.h>
 #include <d3d11_3.h>
+#include <dxgi1_2.h>
 #include <wrl/client.h>
 #include <cstdint>
 #include <cstddef>
@@ -288,6 +289,38 @@ void key(WORD vk, bool ctrl = false) {
 	send(vk, true);
 	if (ctrl) send(VK_CONTROL, true);
 	pump(150);
+}
+
+// 窓が画面に絵を出した時刻。スワップチェーンの Present(同じ種類のもので共通)を差し替えて記録する
+using PresentProc = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+PresentProc present = nullptr;
+std::vector<double> shown;
+double now_ms() {
+	LARGE_INTEGER f, t;
+	QueryPerformanceFrequency(&f);
+	QueryPerformanceCounter(&t);
+	return static_cast<double>(t.QuadPart) * 1000 / static_cast<double>(f.QuadPart);
+}
+bool watch_present() {
+	ComPtr<IDXGIDevice> dxgi;
+	ComPtr<IDXGIAdapter> adapter;
+	ComPtr<IDXGIFactory2> factory;
+	ComPtr<IDXGISwapChain1> chain;
+	DXGI_SWAP_CHAIN_DESC1 d = {};
+	d.Width = d.Height = 16;
+	d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	d.SampleDesc.Count = 1;
+	d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+	d.BufferCount = 2;
+	d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+	if (FAILED(dev.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))) || FAILED(factory->CreateSwapChainForHwnd(dev.Get(), frame_window, &d, nullptr, nullptr, &chain))) return false;
+	void** slot = *reinterpret_cast<void***>(chain.Get()) + 8; // IUnknown 3、IDXGIObject 4、IDXGIDeviceSubObject 1 の次
+	DWORD old;
+	if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) return false;
+	present = reinterpret_cast<PresentProc>(*slot);
+	const PresentProc record = [](IDXGISwapChain* c, UINT sync, UINT flags) STDMETHODCALLTYPE -> HRESULT { shown.push_back(now_ms()); return present(c, sync, flags); };
+	*slot = reinterpret_cast<void*>(record);
+	return true;
 }
 
 // オブジェクトに書かれているフレア
@@ -1007,6 +1040,26 @@ int main(int argc, char** argv) {
 	key(VK_APPS); // キーボードのメニューのキー
 	std::printf("  本体のメニュー: %d回\n", host_menus);
 	CHECK(host_menus == 0);
+
+	// マウスを休まず動かしている間も、描き続ける(1秒に何百回も知らせるマウスで、描き直しが後回しにならない)
+	CHECK(watch_present());
+	mouse(200, 200, MOUSEEVENTF_LEFTDOWN);
+	shown.clear();
+	const double start = now_ms();
+	double longest = 0;
+	for (double t = 0; t < 1500; t = now_ms() - start) {
+		SetCursorPos(200 + static_cast<int>(t / 15), 200 + static_cast<int>(t / 30));
+		MSG m;
+		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+		Sleep(2);
+	}
+	const size_t frames = shown.size();
+	shown.push_back(now_ms());
+	for (size_t i = 0; i < shown.size(); i++) longest = std::max(longest, shown[i] - (i ? shown[i - 1] : start));
+	mouse(300, 250, MOUSEEVENTF_LEFTUP);
+	std::printf("  ドラッグ中の描き直し: 1.5秒に %d回、間はいちばん長くて %.0f ミリ秒\n", static_cast<int>(frames), longest);
+	CHECK(frames >= 5 && longest < 750);
+	CHECK(errors == 0);
 
 	// 小さくしても描ける
 	SetWindowPos(client, nullptr, 0, 0, 60, 40, SWP_NOZORDER | SWP_NOMOVE);
