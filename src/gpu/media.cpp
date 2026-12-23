@@ -1,4 +1,5 @@
 #include "media.h"
+#include "flare_renderer.h"
 #include "../core/log.h"
 
 #include <algorithm>
@@ -41,36 +42,41 @@ DXGI_FORMAT texture_format(DXGI_FORMAT f) {
 
 } // namespace
 
+bool MediaTextures::allocate(Entry& e, int width, int height, DXGI_FORMAT format) {
+	if (e.tex && e.width == width && e.height == height && e.format == format) return true;
+	e.tex.Reset();
+	e.srv.Reset();
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = static_cast<UINT>(width);
+	td.Height = static_cast<UINT>(height);
+	td.ArraySize = 1;
+	td.Format = format;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS; // 小さく描いてもちらつかないように、縮小した段を作る
+	if (FAILED(device_->CreateTexture2D(&td, nullptr, &e.tex)) || FAILED(device_->CreateShaderResourceView(e.tex.Get(), nullptr, &e.srv))) {
+		if (!e.reported) FERR(L"画像のテクスチャ(%dx%d)を確保できません", width, height);
+		e.reported = true;
+		e.tex.Reset();
+		return false;
+	}
+	e.width = width;
+	e.height = height;
+	e.format = format;
+	return true;
+}
+
 bool MediaTextures::upload(ID3D11DeviceContext* ctx, Entry& e, const MediaFrame& frame) {
-	const DXGI_FORMAT format = texture_format(frame.format);
+	// 乗算済みの色は、割り戻してからリニアにするので、sRGB のビューでは読まない
+	const DXGI_FORMAT format = frame.premultiplied ? view_format(frame.format) : texture_format(frame.format);
 	const int max_size = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 	if (format == DXGI_FORMAT_UNKNOWN || !frame.data || frame.width <= 0 || frame.height <= 0 || frame.width > max_size || frame.height > max_size) {
 		if (!e.reported) FERR(L"使えない画像です(%dx%d 形式%d): %ls", frame.width, frame.height, static_cast<int>(frame.format), utf8_to_wide(e.info.file.c_str()).c_str());
 		e.reported = true;
 		return false;
 	}
-	if (!e.tex || e.width != frame.width || e.height != frame.height || e.format != format) {
-		e.tex.Reset();
-		e.srv.Reset();
-		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = static_cast<UINT>(frame.width);
-		td.Height = static_cast<UINT>(frame.height);
-		td.ArraySize = 1;
-		td.Format = format;
-		td.SampleDesc.Count = 1;
-		td.Usage = D3D11_USAGE_DEFAULT;
-		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS; // 小さく描いてもちらつかないように、縮小した段を作る
-		if (FAILED(device_->CreateTexture2D(&td, nullptr, &e.tex)) || FAILED(device_->CreateShaderResourceView(e.tex.Get(), nullptr, &e.srv))) {
-			if (!e.reported) FERR(L"画像のテクスチャ(%dx%d)を確保できません", frame.width, frame.height);
-			e.reported = true;
-			e.tex.Reset();
-			return false;
-		}
-		e.width = frame.width;
-		e.height = frame.height;
-		e.format = format;
-	}
+	if (!allocate(e, frame.width, frame.height, format)) return false;
 	if (frame.format == DXGI_FORMAT_YUY2) {
 		convert_yuy2(frame, &converted_);
 		ctx->UpdateSubresource(e.tex.Get(), 0, nullptr, converted_.data(), static_cast<UINT>(frame.width * 4), 0);
@@ -80,8 +86,43 @@ bool MediaTextures::upload(ID3D11DeviceContext* ctx, Entry& e, const MediaFrame&
 	ctx->GenerateMips(e.srv.Get());
 	e.index = frame.index;
 	e.info.aspect = static_cast<float>(frame.width) / static_cast<float>(frame.height);
+	e.info.premultiplied = frame.premultiplied;
 	e.info.linear = format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
 	return true;
+}
+
+bool MediaTextures::copy_object(ID3D11DeviceContext* ctx, Entry& e, ID3D11Texture2D* image) {
+	D3D11_TEXTURE2D_DESC desc;
+	image->GetDesc(&desc);
+	if (desc.SampleDesc.Count != 1 || !allocate(e, static_cast<int>(desc.Width), static_cast<int>(desc.Height), view_format(desc.Format))) return false;
+	ctx->CopySubresourceRegion(e.tex.Get(), 0, 0, 0, 0, image, 0, nullptr);
+	ctx->GenerateMips(e.srv.Get());
+	e.info.aspect = static_cast<float>(desc.Width) / static_cast<float>(desc.Height);
+	e.info.linear = false;
+	e.info.premultiplied = true;
+	return true;
+}
+
+// 縮小した段の1つを CPU へ持ってきて渡す
+void MediaTextures::send_copy(ID3D11DeviceContext* ctx, const Entry& e, MediaSource* source) {
+	constexpr UINT kMaxCopy = 512;
+	D3D11_TEXTURE2D_DESC td;
+	e.tex->GetDesc(&td);
+	UINT level = 0;
+	while (level + 1 < td.MipLevels && std::max(td.Width, td.Height) >> level > kMaxCopy) level++;
+	td.Width = std::max(td.Width >> level, 1u);
+	td.Height = std::max(td.Height >> level, 1u);
+	td.MipLevels = 1;
+	td.Usage = D3D11_USAGE_STAGING;
+	td.BindFlags = td.MiscFlags = 0;
+	td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ComPtr<ID3D11Texture2D> staging;
+	if (FAILED(device_->CreateTexture2D(&td, nullptr, &staging))) return;
+	ctx->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, e.tex.Get(), level, nullptr);
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+	source->take_copy(e.info.file, { m.pData, static_cast<int>(td.Width), static_cast<int>(td.Height), static_cast<int>(m.RowPitch), td.Format, 0, true });
+	ctx->Unmap(staging.Get(), 0);
 }
 
 const std::vector<MediaInfo>& MediaTextures::prepare(ID3D11DeviceContext* ctx, const FlareDef& def, double time, MediaSource* source) {
@@ -104,18 +145,30 @@ const std::vector<MediaInfo>& MediaTextures::prepare(ID3D11DeviceContext* ctx, c
 			it = entries_.end() - 1;
 		}
 		Entry& e = *it;
+		const auto add = [&] {
+			e.used = renders_;
+			infos_.push_back(e.info);
+			views_.push_back(e.srv);
+		};
+		if (file_layer(el.file) > 0) {
+			if (ID3D11Texture2D* image = source->object_texture(el.file)) {
+				if (!copy_object(ctx, e, image)) continue;
+				if (source->wants_copy(el.file)) send_copy(ctx, e, source);
+				add();
+			} else if (source->read(e.info.file, 0, e.srv ? e.index : -1, [&](const MediaFrame& f) { return upload(ctx, e, f); })) {
+				add(); // 編集ウィンドウは、本体で最後に描いたときの写しを使う
+			}
+			continue; // このフレームにオブジェクトが無いのはよくあることなので、ログには出さない
+		}
 		const uint64_t now = GetTickCount64();
 		if (now < e.retry_at) continue;
-		const bool ok = source->read(e.info.file, time * speed + start, e.srv ? e.index : -1, [&](const MediaFrame& f) { return upload(ctx, e, f); });
-		if (!ok) {
+		if (!source->read(e.info.file, time * speed + start, e.srv ? e.index : -1, [&](const MediaFrame& f) { return upload(ctx, e, f); })) {
 			if (!e.reported) FERR(L"画像・動画を読めません: %ls", utf8_to_wide(e.info.file.c_str()).c_str());
 			e.reported = true;
 			e.retry_at = now + 2000; // 毎フレーム読みに行かない
 			continue;
 		}
-		e.used = renders_;
-		infos_.push_back(e.info);
-		views_.push_back(e.srv);
+		add();
 	}
 	// しばらく使っていないものを捨てる
 	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.srv && renders_ - e.used > 300; }), entries_.end());

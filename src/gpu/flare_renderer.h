@@ -100,7 +100,7 @@ private:
 	ComPtr<ID3D11InputLayout> layout_;
 	ComPtr<ID3D11Buffer> view_cb_, post_cb_, instance_vb_;
 	size_t instance_capacity_ = 0;
-	ComPtr<ID3D11SamplerState> sampler_;
+	ComPtr<ID3D11SamplerState> sampler_, mirror_sampler_;
 	ComPtr<ID3D11BlendState> blend_add_, blend_screen_, blend_copy_;
 	ComPtr<ID3D11RasterizerState> raster_;
 	ComPtr<ID3D11DepthStencilState> depth_off_;

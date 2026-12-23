@@ -1,6 +1,7 @@
 #pragma once
 #include "host.h"
 #include "../gpu/grid_sampler.h"
+#include <wrl/client.h>
 
 struct ID3D11DeviceContext;
 
@@ -13,9 +14,27 @@ struct PinnedPlane {
 };
 PinnedPlane pin_to_screen(FILTER_PROC_VIDEO* video);
 
+// ほかのレイヤーのオブジェクトの絵。本体は、絵を作るときに相手のフィルタ(別のフレアかもしれない)も動かすので、
+// レンダラーを使い始める前にそろえておく
+class LayerImages {
+public:
+	// 光源・隠すもの・要素の画像に使うレイヤーの絵を集める。has_image はフィルタ効果のとき true
+	void collect(FILTER_PROC_VIDEO* video, const FlareSettings& settings, const FlareDef& flare, bool has_image);
+	// layer は 0 から数えた番号。無ければ nullptr
+	ID3D11Texture2D* get(int layer) const;
+
+private:
+	struct Image { int layer; Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; };
+	std::vector<Image> images_;
+};
+
+// 光源を探す絵と、隠すものの絵は大きさが違うことが多いので、作業用の画像を分ける
+struct LightSamplers { GridSampler source, occluder; };
+
 // 描画の中で光源を決める。image はフィルタ効果を掛ける画像(メディアオブジェクトなら nullptr)。
 // width x height は描く画像の大きさ。結果は中心からのずれ(ピクセル)
-LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const FlareSettings& settings, ID3D11Texture2D* image, const PinnedPlane& plane, int width, int height);
+LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, LightSamplers& samplers, const FlareSettings& settings, ID3D11Texture2D* image, const LayerImages& layers, const PinnedPlane& plane, int width, int height);
+int64_t object_id(FILTER_PROC_VIDEO* video);
 // 編集ウィンドウのために覚えておく
 void remember_lights(FILTER_PROC_VIDEO* video, const LightSnapshot& snapshot);
 

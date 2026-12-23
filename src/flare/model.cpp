@@ -141,6 +141,9 @@ const TypeDesc& type_desc(ElementType type) {
 			{ "smudge", "くもり", 0.4f, 0.0f, 4.0f },
 			{ "scale", "模様の大きさ", 1.0f, 0.1f, 8.0f },
 			{ "reach", "光の届く範囲", 0.5f, 0.01f, 4.0f },
+			{ "falloff", "光の減衰", 1.5f, 0.2f, 8.0f },
+			{ "fiber", "糸くず", 0.0f, 0.0f, 4.0f },
+			{ "rays", "放射状の筋", 0.0f, 0.0f, 4.0f },
 		} },
 		{ "image", "画像・動画", {
 			{ "black", "黒レベル", 0.0f, 0.0f, 0.95f },
@@ -184,6 +187,37 @@ const std::vector<FieldDesc<Element>>& common_fields() {
 		{ "speed", "進行の速さ", &Element::speed, -100, 100 },
 	};
 	return list;
+}
+
+const std::vector<FieldDesc<Trigger>>& trigger_fields() {
+	static const std::vector<FieldDesc<Trigger>> list = {
+		{ "width", "効く幅", &Trigger::width, 0, 4 },
+		{ "inner", "内側へ消える距離", &Trigger::inner, 0, 4 },
+		{ "outer", "外側へ消える距離", &Trigger::outer, 0, 4 },
+		{ "brightness", "明るさの倍率", &Trigger::brightness, 0, 100 },
+		{ "size", "大きさの倍率", &Trigger::size, 0, 20 },
+		{ "stretch", "縦横比の倍率", &Trigger::stretch, 0.01f, 100 },
+		{ "rotation", "足す回転", &Trigger::rotation, -36000, 36000 },
+	};
+	return list;
+}
+
+const TriggerDesc& trigger_desc(TriggerType type) {
+	static const TriggerDesc descs[] = { { "none", "なし" }, { "border", "画面の端から" }, { "center", "中心から" }, { "light", "光源から" } };
+	static_assert(std::size(descs) == static_cast<size_t>(TriggerType::Count), "種類の数");
+	return descs[std::clamp(static_cast<int>(type), 0, static_cast<int>(TriggerType::Count) - 1)];
+}
+
+std::string layer_file(int layer) { return "layer:" + std::to_string(layer); }
+
+int file_layer(const std::string& file) {
+	if (file.compare(0, 6, "layer:") != 0 || file.size() < 7 || file.size() > 10) return 0;
+	int n = 0;
+	for (size_t i = 6; i < file.size(); i++) {
+		if (file[i] < '0' || file[i] > '9') return 0;
+		n = n * 10 + (file[i] - '0');
+	}
+	return n;
 }
 
 const std::vector<FieldDesc<Global>>& global_fields() {
@@ -275,6 +309,34 @@ void read_gradient(const Value& v, const std::string& where, Reader& rd, std::ve
 	*out = std::move(stops);
 }
 
+void read_trigger(const Value& v, const std::string& where, Reader& rd, Trigger* out) {
+	if (!v.is_object()) { rd.fix(where); return; }
+	Trigger t;
+	for (const auto& [key, val] : v.members()) {
+		const std::string w = where + "." + key;
+		const auto& fields = trigger_fields();
+		const auto field = std::find_if(fields.begin(), fields.end(), [&](const FieldDesc<Trigger>& d) { return key == d.key; });
+		if (field != fields.end()) rd.number(val, w, field->min, field->max, &(t.*(field->field)));
+		else if (key == "invert") rd.boolean(val, w, &t.invert);
+		else if (key == "type") {
+			std::string name;
+			rd.text(val, w, &name);
+			int type = 0;
+			while (type < static_cast<int>(TriggerType::Count) && name != trigger_desc(static_cast<TriggerType>(type)).key) type++;
+			if (type < static_cast<int>(TriggerType::Count)) t.type = static_cast<TriggerType>(type);
+			else rd.skip(w + "(この版に無いトリガー " + name + ")");
+		} else if (key == "from") {
+			std::string from;
+			rd.text(val, w, &from);
+			if (from == "light" || from == "element") t.by_light = from == "light";
+			else rd.skip(w);
+		} else if (key == "color") {
+			if (!val.is_string() || !parse_color(val.string(), &t.color)) rd.fix(w + "(\"#rrggbb\" ではない)");
+		} else rd.skip(w);
+	}
+	*out = t;
+}
+
 bool read_element(const Value& v, const std::string& where, Reader& rd, Element* out) {
 	if (!v.is_object()) { rd.skip(where + "(要素の形ではない)"); return false; }
 	const Value* t = v.find("type");
@@ -305,6 +367,7 @@ bool read_element(const Value& v, const std::string& where, Reader& rd, Element*
 		else if (key == "offset") rd.pair(val, w, -kMaxOffset, kMaxOffset, &e.offset);
 		else if (key == "move") rd.pair(val, w, -kMaxOffset, kMaxOffset, &e.move);
 		else if (key == "gradient") read_gradient(val, w, rd, &e.gradient);
+		else if (key == "trigger") read_trigger(val, w, rd, &e.trigger);
 		else if (key == "seed") {
 			float s = 1;
 			rd.number(val, w, 0, kMaxSeed, &s);
@@ -440,6 +503,16 @@ std::string save_flare(const FlareDef& def) {
 		Value params = Value::object();
 		for (size_t i = 0; i < desc.params.size(); i++) params.set(desc.params[i].key, static_cast<double>(e.params[i]));
 		v.set("params", std::move(params));
+		if (e.trigger.type != TriggerType::None) {
+			const Trigger& t = e.trigger;
+			Value trigger = Value::object();
+			trigger.set("type", trigger_desc(t.type).key);
+			if (t.by_light) trigger.set("from", "light");
+			if (t.invert) trigger.set("invert", true);
+			for (const auto& d : trigger_fields()) if (t.*(d.field) != base.trigger.*(d.field)) trigger.set(d.key, static_cast<double>(t.*(d.field)));
+			if (t.color != base.trigger.color) trigger.set("color", color_text(t.color));
+			v.set("trigger", std::move(trigger));
+		}
 		list.push(std::move(v));
 	}
 	root.set("elements", std::move(list));

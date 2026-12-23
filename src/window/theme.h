@@ -17,6 +17,7 @@ struct Theme {
 	// 自分で決める色
 	COLORREF accent = RGB(0xff, 0xb0, 0x4a);     // 選択・光源
 	COLORREF warn = RGB(0xff, 0x8a, 0x6a);
+	COLORREF trigger = RGB(0xff, 0x48, 0x48);    // トリガーの印と範囲
 
 	// 大きさ(96dpi 基準)
 	float font = 16;
@@ -30,6 +31,7 @@ struct Theme {
 	float category_w = 132;              // プリセットの分類の列
 	float handle = 7;                    // プレビューのつまみの半径
 	float gradient_h = 22;
+	float trigger_cell = 12;             // トリガーの範囲を塗る升目
 	float min_panel_w = 220, min_panel_h = 90;
 };
 extern Theme g_theme;

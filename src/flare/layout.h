@@ -20,6 +20,8 @@ struct FrameParams {
 	bool colorize = false;       // true: 要素の色を捨てて tint の色にする(明るさは残す)
 	float evolution = 0.0f;      // 進行。1 ごとに模様が入れ替わる
 	double time = 0.0;           // 秒。動画の要素の再生位置
+	float twinkle = 0.0f;        // きらめき(光の筋や粒を1つずつゆらす)の量 0〜1
+	double twinkle_phase = 0.0;  // 1 ごとに明るさが入れ替わる
 };
 
 // 読み込んだ画像・動画。要素の file と名前で結びつける
@@ -28,6 +30,7 @@ struct MediaInfo {
 	double start = 0, speed = 1; // 動画の再生位置の決め方(要素ごとに違うと別の画像になる)
 	float aspect = 1;            // 幅 / 高さ
 	bool linear = false;         // サンプルした値がすでにリニアか
+	bool premultiplied = false;  // 色に不透明度を掛けてあるか(本体のオブジェクトの絵)
 };
 // 要素に使う画像を探す。無ければ -1
 int find_media(const std::vector<MediaInfo>& media, const Element& e);
@@ -42,18 +45,19 @@ struct Instance {
 	float arc, arc_feather, arc_rotation; // 円の範囲の半分(ラジアン、負なら全周)、ぼかし、向き
 	float spectrum;
 	float p[12];               // 形ごとの値
+	float q[4];                // 形ごとの値の続き
 	float color[4][4];         // 計算の色空間のリニア × 明るさ、位置
 };
-static_assert(sizeof(Instance) == 44 * sizeof(float), "shaders.h の VSIn と合わせる");
+static_assert(sizeof(Instance) == 48 * sizeof(float), "shaders.h の VSIn と合わせる");
 inline constexpr size_t kMaxInstances = 8192;
 
 // 描く形(Instance::type)
-enum class Shape : int { Glow = 0, Ray, Ring, Iris, Bar, Hoop, Shimmer, Caustic, LensTexture, Image };
+enum class Shape : int { Glow = 0, Ray, Ring, Iris, Bar, Hoop, Shimmer, Caustic, LensTexture, Image, LensImage };
 // 形の種類ごとにピクセルシェーダーを分ける(重い模様の計算を、軽い形に混ぜない)
 enum class Family : int { Simple = 0, Pattern, Image, Count };
 inline Family family_of(float type) {
 	const int t = static_cast<int>(type);
-	return t == static_cast<int>(Shape::Image) ? Family::Image : t >= static_cast<int>(Shape::Hoop) ? Family::Pattern : Family::Simple;
+	return t >= static_cast<int>(Shape::Image) ? Family::Image : t >= static_cast<int>(Shape::Hoop) ? Family::Pattern : Family::Simple;
 }
 
 // 要素の一覧を四角形の一覧にする。画面にかからないものは省く

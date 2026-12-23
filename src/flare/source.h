@@ -11,6 +11,7 @@ struct LightSource {
 	float x = 0, y = 0;
 	float brightness = 1, scale = 1;
 	std::array<float, 3> tint{ 1, 1, 1 }; // sRGB の値。フレアの色に掛ける
+	uint32_t id = 0;                      // 並べた順の番号。ちらつきを光源ごとに変えるために使う
 };
 inline constexpr int kMaxLights = 32;
 
@@ -56,11 +57,16 @@ float edge_factor(float x, float y, float width, float height, const EdgeParams&
 // 平面の変換(遠近を含む)。(x, y, 1) に m を掛けて、3つめの値で割る
 struct Transform2D {
 	double m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; // 行ごと
+	bool invertible() const; // つぶれていないか
 	bool apply(float x, float y, float* ox, float* oy) const; // カメラより後ろなどで決まらなければ false(値は 0)
 	Transform2D then(const Transform2D& next) const; // 自分の次に next を掛ける
 	Transform2D inverse() const;                      // つぶれているときは何もしない変換
 	static Transform2D shift(float x, float y);
 	static Transform2D place(float x, float y, float degrees, float sx, float sy);
 };
+
+// 光源の円のうち、隠れている割合(0〜1)。grid の value は、升目ごとの隠す割合。
+// to_picture は、光源と同じ座標から、隠すものの絵の中の位置(左上が 0, 0、右下が 1, 1)への変換
+float covered(const SampleGrid& grid, const Transform2D& to_picture, float x, float y, float radius);
 
 } // namespace flare

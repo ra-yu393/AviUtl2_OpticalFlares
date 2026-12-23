@@ -62,6 +62,10 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col, bool 
 		else dl->AddPolyline(p, 10, col, line, ImDrawFlags_Closed);
 		break;
 	}
+	case Icon::Flag:
+		dl->AddLine(at(-0.6f, -1), at(-0.6f, 1.1f), col, line);
+		dl->AddTriangleFilled(at(-0.6f, -1), at(0.9f, -0.4f), at(-0.6f, 0.25f), col);
+		break;
 	case Icon::Arrow:
 		if (on) dl->AddTriangleFilled(at(-0.8f, -0.4f), at(0.8f, -0.4f), at(0, 0.7f), col);
 		else dl->AddTriangleFilled(at(-0.4f, -0.8f), at(-0.4f, 0.8f), at(0.7f, 0), col);
@@ -92,13 +96,31 @@ float clean(const Row& r, float v) {
 	return r.integer ? std::round(v) : v;
 }
 
-float row_value(const Row& r) { return r.check ? (*r.check ? 1.0f : 0.0f) : *r.number; }
+// 色は 0xrrggbb の数にする(float で正確に表せる)
+float pack_color(const float* c) {
+	const auto byte = [](float v) { return std::round(std::clamp(v, 0.0f, 1.0f) * 255); };
+	return byte(c[0]) * 65536 + byte(c[1]) * 256 + byte(c[2]);
+}
+
+float row_value(const Row& r) { return r.check ? (*r.check ? 1.0f : 0.0f) : r.choice ? static_cast<float>(*r.choice) : r.rgb ? pack_color(r.rgb) : *r.number; }
 
 bool set_row(const Row& r, float v) {
 	if (r.check) {
 		const bool b = v != 0;
 		if (*r.check == b) return false;
 		*r.check = b;
+		return true;
+	}
+	if (r.choice) {
+		const int n = static_cast<int>(std::clamp(std::round(v), r.min, r.max));
+		if (*r.choice == n) return false;
+		*r.choice = n;
+		return true;
+	}
+	if (r.rgb) {
+		const int code = static_cast<int>(std::clamp(v, 0.0f, 16777215.0f));
+		if (static_cast<int>(row_value(r)) == code) return false;
+		for (int i = 0; i < 3; i++) r.rgb[i] = static_cast<float>((code >> (16 - i * 8)) & 255) / 255.0f;
 		return true;
 	}
 	v = clean(r, v);
@@ -117,6 +139,7 @@ const char* format_for(const Row& r) {
 } // namespace
 
 bool draw_row(const Row& row, PropertyClipboard* clip) {
+	if (row.hidden) return false;
 	bool changed = false;
 	ImGui::PushID(row.key.c_str());
 	const float width = ImGui::GetContentRegionAvail().x, label_w = width * g_theme.label_ratio, reset_w = ImGui::GetFrameHeight();
@@ -143,6 +166,10 @@ bool draw_row(const Row& row, PropertyClipboard* clip) {
 	ImGui::SetNextItemWidth(input_w);
 	if (row.check) {
 		changed |= ImGui::Checkbox("##value", row.check);
+	} else if (row.choice) {
+		changed |= ImGui::Combo("##value", row.choice, row.choices);
+	} else if (row.rgb) {
+		changed |= ImGui::ColorEdit3("##value", row.rgb, ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoOptions);
 	} else {
 		float v = *row.number;
 		const std::string format = std::string(format_for(row)) + row.unit;

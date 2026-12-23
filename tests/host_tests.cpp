@@ -48,7 +48,8 @@ ComPtr<ID3D11Device> dev;
 ComPtr<ID3D11DeviceContext> ctx;
 ComPtr<ID3D11Texture2D> image;
 std::vector<FILTER_PLUGIN_TABLE*> filters;
-HWND client = nullptr;
+HWND client = nullptr, frame_window = nullptr;
+int host_menus = 0; // 本体の右クリックメニューが出る回数
 int errors = 0;
 int anchors = 0;
 void (*drop_handler)(EDIT_SECTION*, LPCWSTR) = nullptr;
@@ -138,7 +139,21 @@ void fill_host() {
 	handle.get_direct3d_device = []() { return static_cast<ID3D11Device3*>(static_cast<ID3D11Device*>(dev.Get())); }; // 使うのは ID3D11Device の関数だけ(古い Wine には Device3 が無い)
 	host.set_plugin_information = [](LPCWSTR) {};
 	host.register_filter_plugin = [](FILTER_PLUGIN_TABLE* t) { filters.push_back(t); };
-	host.register_window_client = [](LPCWSTR, HWND h) { client = h; };
+	// 本体と同じように、プラグインの窓を本体の窓の子にする
+	host.register_window_client = [](LPCWSTR, HWND h) {
+		WNDCLASSW wc = {};
+		wc.lpszClassName = L"FakeHostWindow";
+		wc.hInstance = GetModuleHandleW(nullptr);
+		wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+			if (msg == WM_CONTEXTMENU) { host_menus++; return 0; }
+			return DefWindowProcW(hwnd, msg, wp, lp);
+		};
+		RegisterClassW(&wc);
+		frame_window = CreateWindowExW(0, wc.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 1000, 800, nullptr, nullptr, wc.hInstance, nullptr);
+		client = h;
+		SetWindowLongPtrW(h, GWL_STYLE, (GetWindowLongPtrW(h, GWL_STYLE) & ~static_cast<LONG_PTR>(WS_POPUP)) | WS_CHILD);
+		SetParent(h, frame_window);
+	};
 	host.create_edit_handle = []() { return &handle; };
 	host.register_layer_menu = [](LPCWSTR, void (*f)(EDIT_SECTION*)) { menu_handler = f; };
 	host.register_file_drop_handler = [](LPCWSTR, LPCWSTR, void (*f)(EDIT_SECTION*, LPCWSTR)) { drop_handler = f; };
@@ -330,7 +345,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"光源", L"画面外", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -537,6 +552,104 @@ int main(int argc, char** argv) {
 	fade->value = 0;
 	lx->value = -100;
 	CHECK(errors == 0);
+
+	// 遮蔽: 自動なら、すぐ上のオブジェクト(中央に 200x120 の四角)の不透明な所に隠れる
+	auto* hide = find_item<FILTER_ITEM_SELECT>(filters[0], L"遮蔽::隠し方");
+	auto* hide_layer = find_item<FILTER_ITEM_TRACK>(filters[0], L"遮蔽::レイヤー");
+	auto* weaken = find_item<FILTER_ITEM_TRACK>(filters[0], L"遮蔽::弱め方");
+	const auto light = [&](double x, double y) { lx->value = x; ly->value = y; run(); return pixel(320 + static_cast<int>(x) + 40, 180 + static_cast<int>(y)); }; // 光源から 40 離れた所
+	const int clear = light(-200, 0), middle = light(0, 0), edge = light(-100, 0);
+	hide->value = 1;
+	copied.clear();
+	CHECK(light(-200, 0) == clear && copied == L"layer:1+");
+	CHECK(light(0, 0) == 0);
+	const int half = light(-100, 0);
+	std::printf("  遮蔽: 縁で %d → %d\n", edge, half);
+	CHECK(half > 10 && half < edge - 10);
+	int last_value = 255; // 近づくほど、なめらかに隠れる
+	for (int x = -120; x <= -80; x += 4) { const int v = light(x, 0); CHECK(v <= last_value + 1); last_value = v; }
+	CHECK(last_value == 0);
+	weaken->value = 0;
+	CHECK(light(0, 0) == middle);
+	weaken->value = 100;
+	hide_layer->value = 2; // 何も無いレイヤー
+	CHECK(light(0, 0) == middle);
+	hide_layer->value = 0;
+	target.alpha = 0; // 見えないものには隠れない
+	CHECK(light(0, 0) == middle);
+	target.alpha = 1; target.x = 200; // ものが動くと、隠れる場所も動く
+	CHECK(light(0, 0) == middle && light(200, 0) == 0);
+	target.x = 0;
+	// 明るい所・暗い所: 下の絵で決める
+	hide->value = 2;
+	copied.clear();
+	CHECK(light(0, 0) == 0 && light(-200, 0) == clear && copied.empty());
+	hide->value = 3;
+	CHECK(light(0, 0) == middle && light(-200, 0) == 0);
+	// 3D: 光源より手前にあるときだけ隠れる
+	hide->value = 1;
+	source->value = 4;
+	target.sz = 1;
+	lz->value = 500;
+	CHECK(light(0, 0) == 0);
+	lz->value = -500;
+	CHECK(light(0, 0) > 0);
+	target.z = -700;
+	CHECK(light(0, 0) == 0);
+	target.z = 0;
+	find_item<FILTER_ITEM_CHECK>(filters[0], L"遮蔽::手前のものだけに隠れる")->value = false;
+	CHECK(light(0, 0) == 0);
+	find_item<FILTER_ITEM_CHECK>(filters[0], L"遮蔽::手前のものだけに隠れる")->value = true;
+	lz->value = 0;
+	source->value = 0;
+	hide->value = 0;
+	CHECK(errors == 0);
+
+	// ちらつき: オブジェクトの時間で決まる
+	auto* flicker = find_item<FILTER_ITEM_SELECT>(filters[0], L"ちらつき::種類");
+	auto* amount = find_item<FILTER_ITEM_TRACK>(filters[0], L"ちらつき::量");
+	const auto at_time = [&](double t) { object.time = t; const int v = light(-200, 0); object.time = 0; return v; };
+	flicker->value = 3;
+	amount->value = 100;
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"ちらつき::速さ")->value = 4;
+	find_item<FILTER_ITEM_TRACK>(filters[0], L"ちらつき::不規則さ")->value = 0;
+	CHECK(at_time(0.01) == clear && at_time(0.135) == 0 && at_time(0.26) == clear && at_time(0.385) == 0);
+	amount->value = 50;
+	const int dim = at_time(0.135);
+	CHECK(dim > 10 && dim < clear - 10);
+	flicker->value = 1;
+	CHECK(at_time(0.3) != at_time(0.9) && at_time(0.3) == at_time(0.3));
+	flicker->value = 0;
+	CHECK(at_time(0.135) == clear);
+	auto* twinkle = find_item<FILTER_ITEM_TRACK>(filters[0], L"ちらつき::きらめきの量");
+	twinkle->value = 100;
+	CHECK(at_time(0.2) >= 0);
+	twinkle->value = 0;
+
+	// ほかのオブジェクトの絵を要素に使う。相手にもフレアが付いていて、互いに使い合っていても止まらない
+	const LPCWSTR plain_data = data->value;
+	data->value = L"{\"schema\":1,\"elements\":[{\"type\":\"image\",\"file\":\"layer:1\"}]}";
+	static int nested = 0;
+	static FILTER_PROC_VIDEO inner = video;
+	static ComPtr<ID3D11Texture2D> inner_image = boxes({});
+	inner.set_image_data = [](const PIXEL_RGBA*, int, int) {};
+	inner.get_image_texture2d = []() { return inner_image.Get(); };
+	video.copy_image_resource = inner.copy_image_resource = [](LPCWSTR, LPCWSTR src) {
+		copied = src;
+		nested++;
+		CHECK(nested < 20);
+		filters[0]->func_proc_video(&inner);
+		return copied == L"layer:1+";
+	};
+	lx->value = ly->value = 0;
+	run();
+	CHECK(nested > 0 && nested < 20 && copied == L"layer:1+");
+	std::printf("  オブジェクトの絵: 中 %d、外 %d、呼ばれた回数 %d\n", pixel(320, 180), pixel(320 + 130, 180), nested);
+	CHECK(pixel(320, 180) > 200 && pixel(320 + 130, 180) < pixel(320, 180) / 3);
+	data->value = plain_data;
+	video.copy_image_resource = [](LPCWSTR, LPCWSTR src) { copied = src; return copied == L"layer:1+"; };
+	lx->value = -100; ly->value = -50;
+	CHECK(errors == 0);
 	run();
 	framebuffer_reads = 0;
 	video.get_framebuffer_texture2d = []() { framebuffer_reads++; return image.Get(); };
@@ -588,6 +701,23 @@ int main(int argc, char** argv) {
 	br->value = 100;
 	filters[1]->func_proc_video(&video);
 	CHECK(pixel(10, 5) >= before);
+	// フィルタ効果の遮蔽は、掛ける画像そのもので決める
+	auto* filter_hide = find_item<FILTER_ITEM_SELECT>(filters[1], L"遮蔽::隠し方");
+	auto *fx = find_item<FILTER_ITEM_TRACK>(filters[1], L"基本::光源X"), *fy = find_item<FILTER_ITEM_TRACK>(filters[1], L"基本::光源Y");
+	const double keep_x = fx->value, keep_y = fy->value;
+	fx->value = fy->value = 0;
+	const auto shine = [&](int kind) {
+		filter_hide->value = kind;
+		dev->CreateRenderTargetView(image.Get(), nullptr, rtv.ReleaseAndGetAddressOf());
+		ctx->ClearRenderTargetView(rtv.Get(), gray);
+		filters[1]->func_proc_video(&video);
+		return pixel(200, 90);
+	};
+	const int lit = shine(0);
+	std::printf("  フィルタ効果の遮蔽: %d、なし %d、不透明 %d、明るい %d、暗い %d\n", before, lit, shine(1), shine(2), shine(3));
+	CHECK(lit > before && shine(1) == before && shine(2) < lit && shine(3) < lit);
+	filter_hide->value = 0;
+	fx->value = keep_x; fy->value = keep_y;
 
 	// 「初期値に戻す」は、描画で値が変わったあとでも元の初期値を書く
 	auto* reset = find_item<FILTER_ITEM_BUTTON>(filters[0], L"基本::初期値に戻す");
@@ -601,9 +731,10 @@ int main(int argc, char** argv) {
 
 	// 窓: 開いて、描けること
 	const int width = 1000, height = 800;
-	ShowWindow(client, SW_SHOW);
+	ShowWindow(frame_window, SW_SHOW);
 	SetWindowPos(client, HWND_TOP, 0, 0, width, height, 0);
-	SetForegroundWindow(client);
+	ShowWindow(client, SW_SHOW);
+	SetForegroundWindow(frame_window);
 	pump(1500);
 	CHECK(errors == 0);
 
@@ -771,6 +902,35 @@ int main(int argc, char** argv) {
 	source->value = 0;
 	values.erase(L"光源::種類");
 	video.get_framebuffer_texture2d = []() { framebuffer_reads++; return image.Get(); };
+	values.erase(L"光源::追加の数");
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	CHECK(errors == 0);
+
+	// 窓から遮蔽を選ぶと、オブジェクトの項目に書く
+	click(700, 523); // 「遮蔽」の見出し
+	pump(300);
+	click(860, 551); // 「隠し方」
+	pump(300);
+	click(800, 598); // 2番目の「不透明な所」
+	pump(300);
+	CHECK(values[L"遮蔽::隠し方"] == utf8(L"不透明な所"));
+	values.erase(L"遮蔽::隠し方");
+
+	// ほかのオブジェクトの絵を使う要素: 本体が描いたときの写しを、窓のプレビューでも使う
+	const std::string before_layer = values[L"フレア::データ"];
+	values[L"フレア::データ"] = "{\"schema\":1,\"elements\":[{\"type\":\"image\",\"size\":0.5,\"file\":\"layer:1\"}]}";
+	const std::wstring layer_data = wide(values[L"フレア::データ"].c_str());
+	const LPCWSTR host_data = data->value;
+	data->value = layer_data.c_str();
+	picture = boxes({ { 0, 0, 640, 60 }, { 220, 120, 420, 240 } });
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	filters[0]->func_proc_video(&video);
+	pump(500);
+	if (argc > 9) pump(std::atoi(argv[9]) * 1000);
+	data->value = host_data;
+	values[L"フレア::データ"] = before_layer;
 	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
 	pump(300);
 	CHECK(errors == 0);
@@ -793,6 +953,18 @@ int main(int argc, char** argv) {
 	writes = 0;
 	key('D', true);
 	CHECK(writes == 0);
+
+	// 右クリックは窓の中だけで使い、本体のメニューを出さない
+	host_menus = 0;
+	for (const POINT& p : { POINT{ 160, 280 }, POINT{ 800, 146 }, POINT{ 700, 600 }, POINT{ 300, 700 }, POINT{ 500, 47 } }) {
+		mouse(p.x, p.y, MOUSEEVENTF_RIGHTDOWN);
+		mouse(p.x, p.y, MOUSEEVENTF_RIGHTUP);
+		pump(150);
+		key(VK_ESCAPE);
+	}
+	key(VK_APPS); // キーボードのメニューのキー
+	std::printf("  本体のメニュー: %d回\n", host_menus);
+	CHECK(host_menus == 0);
 
 	// 小さくしても描ける
 	SetWindowPos(client, nullptr, 0, 0, 60, 40, SWP_NOZORDER | SWP_NOMOVE);

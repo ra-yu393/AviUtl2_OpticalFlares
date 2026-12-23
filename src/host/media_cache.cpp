@@ -28,6 +28,7 @@ CONFIG_HANDLE* g_config = nullptr;
 class CacheSource : public MediaSource {
 public:
 	bool read(const std::string& file, double time, int64_t have, const std::function<bool(const MediaFrame&)>& use) override {
+		if (file_layer(file) > 0) return read_object(file, have, use);
 		if (!g_handle) return false;
 		const std::wstring path = utf8_to_wide(file.c_str());
 		const VIDEO_INFO info = video_info(path);
@@ -45,7 +46,29 @@ public:
 		return info.frame_num == 1 && pass(g_handle->get_video_file_cache(path.c_str(), 0, 0), 0, use);
 	}
 
+	// 編集ウィンドウで使う、ほかのオブジェクトの絵の写し
+	void remember(const std::string& file, const MediaFrame& frame) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (objects_.size() > 16) objects_.clear();
+		Stored& s = objects_[file];
+		s.frame = frame;
+		s.frame.index = ++stored_;
+		const auto* from = static_cast<const uint8_t*>(frame.data);
+		s.data.assign(from, from + static_cast<size_t>(frame.pitch) * static_cast<size_t>(frame.height));
+	}
+
 private:
+	struct Stored { MediaFrame frame; std::vector<uint8_t> data; };
+	bool read_object(const std::string& file, int64_t have, const std::function<bool(const MediaFrame&)>& use) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = objects_.find(file);
+		if (it == objects_.end()) return false;
+		if (it->second.frame.index == have) return true;
+		MediaFrame frame = it->second.frame;
+		frame.data = it->second.data.data();
+		return use(frame);
+	}
+
 	static bool pass(const CACHE_FILE_IMAGE& image, int64_t index, const std::function<bool(const MediaFrame&)>& use) {
 		if (!image) return false;
 		// INPUT_PIXEL_FORMAT の値は DXGI_FORMAT と同じ(filter2.h)
@@ -66,13 +89,19 @@ private:
 
 	std::mutex mutex_;
 	std::map<std::wstring, VIDEO_INFO> videos_;
+	std::map<std::string, Stored> objects_;
+	int64_t stored_ = 0;
 };
 CacheSource g_source;
 
 } // namespace
 
 void set_cache_handle(CACHE_HANDLE* handle) { g_handle = handle; }
-MediaSource* media_source() { return g_handle ? &g_source : nullptr; }
+MediaSource* media_source() { return &g_source; }
+void remember_object_picture(const std::string& file, const MediaFrame& frame) {
+	g_source.remember(file, frame);
+	notify_drawn();
+}
 
 bool load_picture(const std::wstring& file, Picture* out) {
 	if (!g_handle) return false;

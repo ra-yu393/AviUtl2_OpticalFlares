@@ -9,13 +9,17 @@
 // 編集ウィンドウの部品
 namespace flare::ui {
 
-// 項目の1行。数値かオン/オフのどちらか
+// 項目の1行。数値・オン/オフ・選択肢・色のどれか1つ
 struct Row {
 	std::string key;   // コピーと貼り付けで対応を取る名前
 	std::string label;
 	float* number = nullptr;
 	bool* check = nullptr;
-	float def = 0, min = 0, max = 1; // check のときは def だけ使う(0/1)
+	int* choice = nullptr;           // min〜max の番号
+	const char* choices = nullptr;   // 選択肢の名前("\0" 区切り、最後は "\0\0")
+	float* rgb = nullptr;            // sRGB の値3つ
+	float def = 0, min = 0, max = 1; // check は def だけ使う(0/1)。色の def は 0xrrggbb
+	bool hidden = false;             // 描かない(まとめてコピー・貼り付けには含める)
 	bool integer = false;
 	const char* unit = "";
 };
@@ -40,7 +44,7 @@ bool section_header(const char* label, bool default_open, std::vector<Row>& rows
 bool gradient_editor(std::vector<ColorStop>* stops, int* selected);
 
 //--- 絵のボタン(文字の無いフォントでも出るように、線で描く) ---
-enum class Icon { Eye, Solo, Lock, Play, Stop, Reset, Arrow, Star };
+enum class Icon { Eye, Solo, Lock, Play, Stop, Reset, Arrow, Star, Flag };
 bool icon_button(const char* id, Icon icon, bool on, const char* tip, float size);
 void draw_icon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 color, bool on);
 

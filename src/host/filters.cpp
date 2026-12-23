@@ -75,8 +75,8 @@ const std::wstring& default_data() {
 	return s;
 }
 
-constexpr const wchar_t* kGroups[] = { L"基本", L"光源", L"画面外", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
-enum { GroupBasic, GroupSource, GroupEdge, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
+constexpr const wchar_t* kGroups[] = { L"基本", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
+enum { GroupBasic, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
 
 template <int Group>
 void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
@@ -143,6 +143,29 @@ struct FlareItems {
 	FILTER_ITEM_TRACK edge_width{ item::kEdgeWidth, 20.0, 0.0, 100.0, 0.1 };
 	FILTER_ITEM_BUTTON reset_edge{ L"画面外::初期値に戻す", on_reset<GroupEdge> };
 
+	FILTER_ITEM_GROUP group_occlusion{ kGroups[GroupOcclusion], false };
+	FILTER_ITEM_SELECT occlusion{ item::kOcclusion, 0, item::kOcclusionList };
+	FILTER_ITEM_TRACK occlusion_layer{ item::kOcclusionLayer, 0.0, 0.0, 1000.0, 1.0, L"自動", 0.1 };
+	FILTER_ITEM_TRACK occlusion_radius{ item::kOcclusionRadius, 3.0, 0.0, 100.0, 0.1, L"点", 0.2 };
+	FILTER_ITEM_TRACK occlusion_threshold{ item::kOcclusionThreshold, 50.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK occlusion_soft{ item::kOcclusionSoft, 20.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK occlusion_strength{ item::kOcclusionStrength, 100.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK occlusion_shrink{ item::kOcclusionShrink, 0.0, 0.0, 100.0, 0.1, L"変えない" };
+	FILTER_ITEM_CHECK occlusion_depth{ item::kOcclusionDepth, true };
+	FILTER_ITEM_BUTTON reset_occlusion{ L"遮蔽::初期値に戻す", on_reset<GroupOcclusion> };
+
+	FILTER_ITEM_GROUP group_flicker{ kGroups[GroupFlicker], false };
+	FILTER_ITEM_SELECT flicker{ item::kFlicker, 0, item::kFlickerList };
+	FILTER_ITEM_TRACK flicker_speed{ item::kFlickerSpeed, 8.0, 0.0, 60.0, 0.01, L"止める", 0.3 };
+	FILTER_ITEM_TRACK flicker_amount{ item::kFlickerAmount, 50.0, 0.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_TRACK flicker_irregular{ item::kFlickerIrregular, 50.0, 0.0, 100.0, 0.1, L"同じ間隔" };
+	FILTER_ITEM_TRACK flicker_size{ item::kFlickerSize, 0.0, 0.0, 100.0, 0.1, L"変えない" };
+	FILTER_ITEM_CHECK flicker_each{ item::kFlickerEach, true };
+	FILTER_ITEM_TRACK flicker_seed{ item::kFlickerSeed, 1.0, 0.0, 9999.0, 1.0 };
+	FILTER_ITEM_TRACK twinkle{ item::kTwinkle, 0.0, 0.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_TRACK twinkle_speed{ item::kTwinkleSpeed, 3.0, 0.0, 60.0, 0.01, L"止める", 0.3 };
+	FILTER_ITEM_BUTTON reset_flicker{ L"ちらつき::初期値に戻す", on_reset<GroupFlicker> };
+
 	FILTER_ITEM_GROUP group_camera{ kGroups[GroupCamera], false };
 	FILTER_ITEM_TRACK depth_size{ item::kDepthSize, 50.0, 0.0, 100.0, 0.1, L"変えない" };
 	FILTER_ITEM_TRACK depth_brightness{ item::kDepthBrightness, 50.0, 0.0, 100.0, 0.1, L"変えない" };
@@ -205,6 +228,27 @@ struct FlareItems {
 	FILTER_ITEM_HIDE_RULE hide_z{ item::kLightZ, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 4 };
 	FILTER_ITEM_HIDE_RULE hide_facing_x{ item::kFacingX, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 4 };
 	FILTER_ITEM_HIDE_RULE hide_facing_y{ item::kFacingY, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 4 };
+	// 遮蔽とちらつき: 使っていないときと、その種類に関係のない項目を隠す
+	FILTER_ITEM_HIDE_RULE hide_occlusion[9]{
+		{ item::kOcclusionLayer, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kOcclusionRadius, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kOcclusionThreshold, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 2 },
+		{ item::kOcclusionSoft, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::LESS, 2 },
+		{ item::kOcclusionStrength, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kOcclusionShrink, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kOcclusionDepth, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		// 奥行きがあるのは、3D座標とオブジェクトに付いた光源だけ
+		{ item::kOcclusionDepth, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kOcclusionDepth, item::kSource, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 2 },
+	};
+	FILTER_ITEM_HIDE_RULE hide_flicker[6]{
+		{ item::kFlickerSpeed, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kFlickerAmount, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kFlickerIrregular, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 3 },
+		{ item::kFlickerSize, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kFlickerEach, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+		{ item::kFlickerSeed, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
+	};
 	// 「座標」と「3D座標」だけで使うもの
 	struct PointRules { FILTER_ITEM_HIDE_RULE kind[3]; } hide_point[3]{ point_rules(item::kLightX), point_rules(item::kLightY), point_rules(item::kExtraCount) };
 	static PointRules point_rules(LPCWSTR name) {
@@ -220,7 +264,7 @@ struct FlareItems {
 			{ count(item::kExtraX[i]), count(item::kExtraY[i]), count(item::kExtraZ[i]), count(item::kExtraBrightness[i]) } };
 	}
 
-	void* items[256] = { // 残りは nullptr
+	void* items[320] = { // 残りは nullptr
 		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &evolution, &evolution_speed, &color, &color_mode, &output, &reset_basic,
 		&group_source, &source, &light_z, &facing_x, &facing_y, &extra_count,
 		&extra[0].x, &extra[0].y, &extra[0].z, &extra[0].brightness, &extra[1].x, &extra[1].y, &extra[1].z, &extra[1].brightness, &extra[2].x, &extra[2].y, &extra[2].z, &extra[2].brightness, &extra[3].x, &extra[3].y, &extra[3].z, &extra[3].brightness, &extra[4].x, &extra[4].y, &extra[4].z, &extra[4].brightness,
@@ -228,6 +272,8 @@ struct FlareItems {
 		&threshold, &max_spots, &spacing, &spot_color, &spot_size,
 		&outline_position, &outline_count, &outline_range, &outline_by, &outline_threshold, &resolution, &only, &reset_source,
 		&group_edge, &edge_fade, &edge_weaken, &edge_width, &reset_edge,
+		&group_occlusion, &occlusion, &occlusion_layer, &occlusion_radius, &occlusion_threshold, &occlusion_soft, &occlusion_strength, &occlusion_shrink, &occlusion_depth, &reset_occlusion,
+		&group_flicker, &flicker, &flicker_speed, &flicker_amount, &flicker_irregular, &flicker_size, &flicker_each, &flicker_seed, &twinkle, &twinkle_speed, &reset_flicker,
 		&group_camera, &depth_size, &depth_brightness, &depth_reference, &facing, &spread, &pinned, &reset_camera,
 		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
@@ -236,6 +282,8 @@ struct FlareItems {
 		&hide_camera, &hide_gpu,
 		&hide_3, &hide_4, &hide_5, &hide_6, &hide_7, &hide_8, &hide_9, &hide_10, &hide_11, &hide_12, &hide_13, &hide_14, &hide_15, &hide_16, &hide_17, &hide_18, &hide_19, &hide_20,
 		&hide_layer, &hide_offset_x, &hide_offset_y, &hide_resolution, &hide_z, &hide_facing_x, &hide_facing_y,
+		&hide_occlusion[0], &hide_occlusion[1], &hide_occlusion[2], &hide_occlusion[3], &hide_occlusion[4], &hide_occlusion[5], &hide_occlusion[6], &hide_occlusion[7], &hide_occlusion[8],
+		&hide_flicker[0], &hide_flicker[1], &hide_flicker[2], &hide_flicker[3], &hide_flicker[4], &hide_flicker[5],
 		&hide_point[0].kind[0], &hide_point[0].kind[1], &hide_point[0].kind[2],
 		&hide_point[1].kind[0], &hide_point[1].kind[1], &hide_point[1].kind[2],
 		&hide_point[2].kind[0], &hide_point[2].kind[1], &hide_point[2].kind[2],
@@ -385,7 +433,7 @@ FlareCache g_cache;
 struct RendererEntry {
 	ComPtr<ID3D11Device> device;
 	FlareRenderer renderer;
-	GridSampler sampler;
+	LightSamplers samplers;
 	std::mutex mutex;
 	bool failed = false;
 };
@@ -561,8 +609,35 @@ FlareSettings settings_from(const FlareItems& it) {
 	o.resolution = std::clamp(it.resolution.value, 16, 512);
 	o.edge = { ratio(it.edge_fade), ratio(it.edge_weaken), ratio(it.edge_width) };
 	o.depth = { ratio(it.depth_size), ratio(it.depth_brightness), static_cast<float>(it.depth_reference.value), ratio(it.facing), static_cast<float>(it.spread.value) };
+	OcclusionOptions& q = s.occlusion;
+	q.kind = static_cast<OcclusionKind>(it.occlusion.value);
+	q.layer = static_cast<int>(it.occlusion_layer.value);
+	q.radius = ratio(it.occlusion_radius);
+	q.strength = ratio(it.occlusion_strength);
+	q.shrink = ratio(it.occlusion_shrink);
+	q.threshold = ratio(it.occlusion_threshold);
+	q.soft = ratio(it.occlusion_soft);
+	q.depth = it.occlusion_depth.value;
+	s.flicker = { static_cast<FlickerKind>(it.flicker.value), static_cast<float>(it.flicker_speed.value), ratio(it.flicker_amount), ratio(it.flicker_size), ratio(it.flicker_irregular), it.flicker_each.value, static_cast<uint32_t>(it.flicker_seed.value) };
+	s.twinkle = it.twinkle.value;
+	s.twinkle_speed = it.twinkle_speed.value;
 	return s;
 }
+
+// 要素の画像の読み込み元。ほかのオブジェクトの絵は GPU の画像のまま渡し、それ以外は本体のキャッシュから読む
+class ProcMedia : public MediaSource {
+public:
+	ProcMedia(const LayerImages& layers, int64_t object) : layers_(layers), files_(media_source()), object_(object) {}
+	bool read(const std::string& file, double time, int64_t have, const std::function<bool(const MediaFrame&)>& use) override { return files_ && file_layer(file) == 0 && files_->read(file, time, have, use); }
+	ID3D11Texture2D* object_texture(const std::string& file) override { return layers_.get(file_layer(file) - 1); }
+	bool wants_copy(const std::string&) override { return wants_object_picture(object_); }
+	void take_copy(const std::string& file, const MediaFrame& frame) override { remember_object_picture(file, frame); }
+
+private:
+	const LayerImages& layers_;
+	MediaSource* files_;
+	int64_t object_;
+};
 
 template <FlareItems* Items>
 bool proc_video(FILTER_PROC_VIDEO* video) {
@@ -607,6 +682,9 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	const FlarePtr flare = g_cache.get(it.data.value);
 	const PinnedPlane plane = is_object && it.pinned.value ? pin_to_screen(video) : PinnedPlane{};
 	capture_background(video, tex, is_object);
+	LayerImages layers;
+	layers.collect(video, settings, *flare, !is_object);
+	ProcMedia media(layers, object_id(video));
 	const bool diag = it.log_enable.value;
 	const bool measure = diag && it.gpu_time.value;
 	const wchar_t* path = L"";
@@ -619,10 +697,10 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		StateGuard guard(ctx.Get());
 		FlareRenderer& r = entry->renderer;
 		if (measure) r.timer().begin(ctx.Get());
-		lights = resolve_lights(video, ctx.Get(), entry->sampler, settings, is_object ? nullptr : tex, plane, w, h);
+		lights = resolve_lights(video, ctx.Get(), entry->samplers, settings, is_object ? nullptr : tex, layers, plane, w, h);
 		settings.lights = lights.lights;
 		const FrameParams frame = make_frame(settings, w, h, w, h, 1.0f);
-		r.render(ctx.Get(), tex, *flare, frame, settings.finish, media_source(), &path); // 失敗しても後ろの処理は止めない
+		r.render(ctx.Get(), tex, *flare, frame, settings.finish, &media, &path); // 失敗しても後ろの処理は止めない
 		if (measure) {
 			r.timer().end(ctx.Get());
 			r.timer().collect(ctx.Get());
@@ -640,7 +718,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		if (diag && it.log_camera.value) update_camera_info(video, info);
 		if (measure && ++info.frames % 60 == 0) FINFO(L"GPU時間(平均): %.3f ms (%dx%d 四角形 %zu個)", g_last_gpu_ms.load(), w, h, instances);
 	}
-	if (settings.source.kind != LightKind::Point) remember_lights(video, lights);
+	if (needs_snapshot(settings)) remember_lights(video, lights);
 	if (video->anchor) set_anchors<Items>(video->anchor, settings, lights, plane);
 	return true;
 }
@@ -681,6 +759,24 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 			l.y = cy + l.y * zoom;
 		}
 	}
+	if (s.flicker.kind != FlickerKind::None) {
+		if (!f.lights) {
+			LightSource l;
+			l.x = f.light[0];
+			l.y = f.light[1];
+			f.lights = { l };
+		}
+		const float unit = static_cast<float>(std::max(std::min(width, height), 1)) * zoom;
+		for (LightSource& l : *f.lights) {
+			// 明るい部分から作った光源は、番号がフレームごとに入れ替わるので、位置で動きを変える
+			const bool spots = s.source.kind == LightKind::Spots;
+			const float dark = 1 - flicker_level(s.flicker, s.time, spots ? 0 : l.id, spots ? (l.x + l.y * 1.7f) / unit * 13 : 0);
+			l.brightness *= 1 - dark * std::clamp(s.flicker.amount, 0.0f, 1.0f);
+			l.scale *= 1 - dark * std::clamp(s.flicker.size, 0.0f, 1.0f);
+		}
+	}
+	f.twinkle = static_cast<float>(s.twinkle / 100.0);
+	f.twinkle_phase = s.time * s.twinkle_speed;
 	f.unit = static_cast<float>(std::min(width, height)) * zoom;
 	f.brightness = static_cast<float>(s.brightness / 100.0);
 	f.scale = static_cast<float>(s.scale / 100.0);

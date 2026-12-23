@@ -17,13 +17,14 @@ namespace flare::ui {
 namespace {
 
 bool can_use_image(ElementType t) {
-	return t == ElementType::Image || t == ElementType::Iris || t == ElementType::Polygon || t == ElementType::MultiIris || t == ElementType::Orbs;
+	return t == ElementType::Image || t == ElementType::Iris || t == ElementType::Polygon || t == ElementType::MultiIris || t == ElementType::Orbs || t == ElementType::LensTexture;
 }
 bool uses_arc(ElementType t) {
 	return t != ElementType::Streak && t != ElementType::Orbs && t != ElementType::Stripe && t != ElementType::LensTexture;
 }
 
 std::string file_name(const std::string& path) {
+	if (const int layer = file_layer(path)) return "レイヤー" + std::to_string(layer) + "のオブジェクト";
 	const size_t p = path.find_last_of("\\/");
 	return p == std::string::npos ? path : path.substr(p + 1);
 }
@@ -118,6 +119,7 @@ bool Editor::sync(bool frame_changed) {
 	seen_revision_ = doc_.revision();
 	focus_ = std::move(v);
 	linked_ = true;
+	if (!same) layers_ = host::list_layers(); // 使っているオブジェクトの名前を出すため
 	if (frame_changed || !same) refresh_background();
 	return true;
 }
@@ -637,6 +639,9 @@ void Editor::preview_panel() {
 		set_point(drag_point_, (mouse.x - (a.x + b.x) * 0.5) / z, (mouse.y - (a.y + b.y) * 0.5) / z, !down);
 		if (!down) drag_point_ = -1;
 	}
+	if (const Element* e = doc_.current_element(); e && show_trigger_ && e->trigger.type != TriggerType::None && !trying_ && !show_compare_) {
+		trigger_overlay(*e, a, b, light, center, static_cast<float>(std::min(view.scene_w, view.scene_h)) * z);
+	}
 	// 光軸とつまみ。マウスを載せているときだけ出して、見た目の確認のじゃまをしない
 	if (ImGui::IsItemHovered() || drag_point_ >= 0) {
 		dl->PushClipRect(a, b, true);
@@ -676,6 +681,37 @@ void Editor::preview_panel() {
 		dl->AddRectFilled({ at.x - 3, at.y - 2 }, { at.x + ImGui::CalcTextSize(note.c_str()).x + 3, at.y + ImGui::GetTextLineHeight() + 2 }, IM_COL32(0, 0, 0, 170), g_theme.rounding);
 		dl->AddText(at, color32(g_theme.accent), note.c_str());
 	}
+}
+
+// 選んでいる要素のトリガーの範囲を赤く塗る。測る点(要素か光源)が赤い所に入ると効く
+void Editor::trigger_overlay(const Element& e, ImVec2 a, ImVec2 b, ImVec2 light, ImVec2 center, float unit) {
+	const Trigger& t = e.trigger;
+	const TriggerSpace space{ b.x - a.x, b.y - a.y, unit, { light.x - a.x, light.y - a.y }, { center.x - a.x, center.y - a.y } };
+	ImDrawList* dl = ImGui::GetWindowDrawList();
+	dl->PushClipRect(a, b, true);
+	const int nx = std::max(static_cast<int>(space.width / g_theme.trigger_cell), 1), ny = std::max(static_cast<int>(space.height / g_theme.trigger_cell), 1);
+	const float w = space.width / static_cast<float>(nx), h = space.height / static_cast<float>(ny);
+	const auto shade = [&](int x, int y) { return color32(g_theme.trigger, 0.4f * trigger_level(t, static_cast<float>(x) * w, static_cast<float>(y) * h, space)); };
+	std::vector<ImU32> above(static_cast<size_t>(nx) + 1), below(above.size());
+	for (int x = 0; x <= nx; x++) above[static_cast<size_t>(x)] = shade(x, 0);
+	for (int y = 0; y < ny; y++) {
+		for (int x = 0; x <= nx; x++) below[static_cast<size_t>(x)] = shade(x, y + 1);
+		for (int x = 0; x < nx; x++) {
+			const size_t i = static_cast<size_t>(x);
+			const ImU32 c[4] = { above[i], above[i + 1], below[i + 1], below[i] };
+			if (((c[0] | c[1] | c[2] | c[3]) >> IM_COL32_A_SHIFT) == 0) continue;
+			const ImVec2 p(a.x + static_cast<float>(x) * w, a.y + static_cast<float>(y) * h);
+			dl->AddRectFilledMultiColor(p, { p.x + w, p.y + h }, c[0], c[1], c[2], c[3]);
+		}
+		std::swap(above, below);
+	}
+	// いまの効き(おもな光源のもの)
+	const float ex = light.x + (center.x - light.x) * e.position * e.move[0] + e.offset[0] * unit - a.x, ey = light.y + (center.y - light.y) * e.position * e.move[1] + e.offset[1] * unit - a.y;
+	const std::string text = "トリガー " + std::to_string(std::lround(trigger_amount(t, ex, ey, space) * 100)) + "%";
+	const ImVec2 size = ImGui::CalcTextSize(text.c_str()), at(b.x - size.x - g_theme.gap, a.y + g_theme.gap);
+	dl->AddRectFilled({ at.x - 3, at.y - 2 }, { at.x + size.x + 3, at.y + size.y + 2 }, IM_COL32(0, 0, 0, 170), g_theme.rounding);
+	dl->AddText(at, color32(g_theme.trigger), text.c_str());
+	dl->PopClipRect();
 }
 
 //---------------------------------------------------------------------
@@ -961,6 +997,10 @@ void Editor::stack_rows() {
 			const bool any_solo = std::any_of(list.begin(), list.end(), [](const Element& m) { return m.solo; });
 			const bool dim = !e.visible || (any_solo && !e.solo);
 			const float right = pos.x + ImGui::GetWindowWidth() - ImGui::GetStyle().ScrollbarSize, ty = pos.y + (h - ImGui::GetTextLineHeight()) * 0.5f;
+			if (e.trigger.type != TriggerType::None) {
+				draw_icon(dl, Icon::Flag, { x + icon * 0.35f, pos.y + h * 0.5f }, icon * 0.8f, color32(g_theme.trigger, dim ? 0.5f : 1.0f), true);
+				x += icon * 0.7f;
+			}
 			const float type_w = ImGui::CalcTextSize(desc.label).x, name_w = ImGui::CalcTextSize(e.name.c_str()).x;
 			const bool show_type = e.name != desc.label && x + name_w + gap * 2 + type_w < right;
 			dl->PushClipRect({ x, pos.y }, { right, pos.y + h }, true);
@@ -1000,7 +1040,11 @@ void Editor::global_properties() {
 	ImGui::SetNextItemWidth(-1);
 	if (ImGui::InputTextWithHint("##name", "フレアの名前", name, sizeof(name))) { def.name = name; changed("名前の変更"); }
 
-	if (linked_) source_properties();
+	if (linked_) {
+		source_properties();
+		occlusion_properties();
+		flicker_properties();
+	}
 	const Global base;
 	const auto rows_of = [&](std::initializer_list<float Global::*> fields) {
 		std::vector<Row> rows;
@@ -1033,6 +1077,88 @@ void Editor::global_properties() {
 	ImGui::PopStyleColor();
 }
 
+//--- オブジェクトの設定項目の1行 ---
+void Editor::item_label(const char* label) {
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextUnformatted(label);
+	ImGui::SameLine(ImGui::GetContentRegionAvail().x * g_theme.label_ratio);
+	ImGui::SetNextItemWidth(-1);
+}
+
+void Editor::item_note(const char* text) {
+	ImGui::PushStyleColor(ImGuiCol_Text, color(g_theme.text_dim));
+	ImGui::TextWrapped("%s", text);
+	ImGui::PopStyleColor();
+}
+
+int Editor::item_select(const char* label, const wchar_t* name, const FILTER_ITEM_SELECT::ITEM* list, int now) {
+	item_label(label);
+	std::string shown;
+	for (const auto* i = list; i->name; i++) if (i->value == now) shown = wide_to_utf8(i->name);
+	if (!ImGui::BeginCombo((std::string("##") + label).c_str(), shown.c_str())) return now;
+	int picked = now;
+	for (const auto* i = list; i->name; i++) {
+		const std::string text = wide_to_utf8(i->name);
+		if (ImGui::Selectable(text.c_str(), i->value == now) && i->value != now) {
+			picked = i->value;
+			defer([name, text, value = std::to_string(i->value)] { host::write_focus_item(name, text, value); });
+		}
+	}
+	ImGui::EndCombo();
+	return picked;
+}
+
+// zero は、値が 0 のときに数値の代わりに出す言葉
+bool Editor::item_track(const char* label, const wchar_t* name, double* value, double min, double max, const char* format, const char* zero) {
+	item_label(label);
+	float v = static_cast<float>(*value);
+	const float speed = max > 100 ? 1.0f : static_cast<float>(max - min) / 400;
+	const bool edited = ImGui::DragFloat((std::string("##") + label).c_str(), &v, speed, static_cast<float>(min), static_cast<float>(max), zero && v == 0 ? zero : format, ImGuiSliderFlags_AlwaysClamp);
+	if (edited) *value = v;
+	if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+	if (ImGui::IsItemDeactivatedAfterEdit()) defer([name, v] { host::write_focus_track(name, v); });
+	return edited;
+}
+
+bool Editor::item_percent(const char* label, const wchar_t* name, float* value, float max, const char* zero) {
+	double v = *value * 100.0;
+	if (!item_track(label, name, &v, 0, max * 100.0, "%.1f%%", zero)) return false;
+	*value = static_cast<float>(v / 100);
+	return true;
+}
+
+bool Editor::item_check(const char* label, const wchar_t* name, bool* value) {
+	item_label(label);
+	if (!ImGui::Checkbox((std::string("##") + label).c_str(), value)) return false;
+	defer([name, on = *value] { host::write_focus_item(name, on ? "1" : "0", ""); });
+	return true;
+}
+
+std::string Editor::layer_label(int layer) const {
+	const std::string number = "レイヤー" + std::to_string(layer);
+	for (const host::LayerEntry& e : layers_) if (e.layer + 1 == layer && !e.name.empty()) return number + ": " + e.name;
+	return number;
+}
+
+int Editor::layer_choices(int now) {
+	int picked = -1;
+	if (ImGui::IsWindowAppearing()) defer([this] { layers_ = host::list_layers(); });
+	for (const host::LayerEntry& e : layers_) if (ImGui::Selectable(layer_label(e.layer + 1).c_str(), e.layer + 1 == now)) picked = e.layer + 1;
+	return picked;
+}
+
+bool Editor::item_layer(const char* label, const wchar_t* name, int* layer, const char* automatic) {
+	item_label(label);
+	if (!ImGui::BeginCombo((std::string("##") + label).c_str(), *layer > 0 ? layer_label(*layer).c_str() : automatic)) return false;
+	int picked = ImGui::Selectable(automatic, *layer == 0) ? 0 : -1;
+	picked = std::max(picked, layer_choices(*layer));
+	ImGui::EndCombo();
+	if (picked < 0 || picked == *layer) return false;
+	*layer = picked;
+	defer([name, picked] { host::write_focus_track(name, picked); });
+	return true;
+}
+
 // 光源の決め方。フレアのデータではなく、オブジェクトの設定項目に書く
 void Editor::source_properties() {
 	using host::LightKind;
@@ -1040,48 +1166,21 @@ void Editor::source_properties() {
 	if (!plain_header("光源", true)) return;
 	host::LightOptions& o = focus_.settings.source;
 	ImGui::PushID("source");
-	const auto line = [&](const char* label) {
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(label);
-		ImGui::SameLine(ImGui::GetContentRegionAvail().x * g_theme.label_ratio);
-		ImGui::SetNextItemWidth(-1);
-	};
-	const auto note = [](const char* text) {
-		ImGui::PushStyleColor(ImGuiCol_Text, color(g_theme.text_dim));
-		ImGui::TextWrapped("%s", text);
-		ImGui::PopStyleColor();
-	};
-	const auto select = [&](const char* label, const wchar_t* name, const FILTER_ITEM_SELECT::ITEM* list, int now) {
-		line(label);
-		std::string shown;
-		for (const auto* i = list; i->name; i++) if (i->value == now) shown = wide_to_utf8(i->name);
-		if (!ImGui::BeginCombo((std::string("##") + label).c_str(), shown.c_str())) return now;
-		int picked = now;
-		for (const auto* i = list; i->name; i++) {
-			const std::string text = wide_to_utf8(i->name);
-			if (ImGui::Selectable(text.c_str(), i->value == now) && i->value != now) {
-				picked = i->value;
-				defer([name, text, value = std::to_string(i->value)] { host::write_focus_item(name, text, value); });
-			}
-		}
-		ImGui::EndCombo();
-		return picked;
-	};
 	const LightKind before = o.kind;
-	o.kind = static_cast<LightKind>(select("種類", item::kSource, item::kSourceList, static_cast<int>(o.kind)));
+	o.kind = static_cast<LightKind>(item_select("種類", item::kSource, item::kSourceList, static_cast<int>(o.kind)));
 	if (o.kind != before) {
 		focus_.has_snapshot = false; // 本体が描き直すまで、前の種類の光源を出しておく
 		focus_.snapshot = host::LightSnapshot{};
 	}
 	if (o.kind == LightKind::Point || o.kind == LightKind::Space) {
-		const int count = select("追加の数", item::kExtraCount, item::kExtraCountList, o.extra_count);
+		const int count = item_select("追加の数", item::kExtraCount, item::kExtraCountList, o.extra_count);
 		const bool changed = count != o.extra_count || o.kind != before;
 		o.extra_count = count;
 		if (o.kind == LightKind::Space) {
 			for (int i = -1; i < o.extra_count; i++) {
 				const int point = i < 0 ? static_cast<int>(host::PointLight) : host::PointExtra + i;
 				double& z = i < 0 ? focus_.settings.light_z : o.extra[i].z;
-				line(i < 0 ? "奥行き Z" : ("奥行き Z" + std::to_string(i + 2)).c_str());
+				item_label(i < 0 ? "奥行き Z" : ("奥行き Z" + std::to_string(i + 2)).c_str());
 				float value = static_cast<float>(z);
 				ImGui::PushID(point);
 				if (ImGui::DragFloat("##z", &value, 4.0f, -8000.0f, 8000.0f, "%.1f")) {
@@ -1095,21 +1194,8 @@ void Editor::source_properties() {
 		}
 		if (changed) host::place_points(&focus_.settings, focus_.snapshot, focus_.scene_w, focus_.scene_h);
 	} else {
-		line("対象");
-		const auto label_of = [](const host::LayerEntry& e) { return "レイヤー" + std::to_string(e.layer + 1) + (e.name.empty() ? "" : ": " + e.name); };
 		const char* automatic = o.kind == LightKind::Object || (o.kind == LightKind::Outline && focus_.is_object) ? "自動(すぐ上のオブジェクト)" : focus_.is_object ? "自動(下の絵の全体)" : "自動(掛けている画像)";
-		std::string shown = o.layer > 0 ? "レイヤー" + std::to_string(o.layer) : automatic;
-		for (const host::LayerEntry& e : layers_) if (e.layer + 1 == o.layer) shown = label_of(e);
-		if (ImGui::BeginCombo("##target", shown.c_str())) {
-			if (ImGui::IsWindowAppearing()) defer([this] { layers_ = host::list_layers(); });
-			const auto pick = [&](int layer) {
-				o.layer = layer;
-				defer([layer] { host::write_focus_item(item::kLayer, std::to_string(layer) + ".00", ""); });
-			};
-			if (ImGui::Selectable(automatic, o.layer == 0)) pick(0);
-			for (const host::LayerEntry& e : layers_) if (ImGui::Selectable(label_of(e).c_str(), e.layer + 1 == o.layer)) pick(e.layer + 1);
-			ImGui::EndCombo();
-		}
+		item_layer("対象", item::kLayer, &o.layer, automatic);
 		std::string state;
 		if (focus_.has_snapshot) {
 			const size_t n = focus_.snapshot.lights.size();
@@ -1117,13 +1203,73 @@ void Editor::source_properties() {
 		} else {
 			state = "本体の画面に描かれると、ここに反映されます";
 		}
-		note(state.c_str());
+		item_note(state.c_str());
 	}
 	if (focus_.has_snapshot && (o.kind == LightKind::Space || o.kind == LightKind::Object)) {
 		using View = host::LightSnapshot::View;
 		const View v = focus_.snapshot.view;
-		note(v == View::Camera ? "視点: カメラ制御" : v == View::Edit ? "視点: 編集用の視点" : "視点: 標準(このフレアはカメラ制御の対象になっていません)");
+		item_note(v == View::Camera ? "視点: カメラ制御" : v == View::Edit ? "視点: 編集用の視点" : "視点: 標準(このフレアはカメラ制御の対象になっていません)");
 	}
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+// 光源をものの後ろに隠す
+void Editor::occlusion_properties() {
+	using host::OcclusionKind;
+	using host::LightKind;
+	namespace item = host::item;
+	host::OcclusionOptions& q = focus_.settings.occlusion;
+	if (!plain_header("遮蔽(ものの後ろに隠す)", q.kind != OcclusionKind::None)) return;
+	ImGui::PushID("occlusion");
+	q.kind = static_cast<OcclusionKind>(item_select("隠し方", item::kOcclusion, item::kOcclusionList, static_cast<int>(q.kind)));
+	if (q.kind != OcclusionKind::None) {
+		item_layer("隠すもの", item::kOcclusionLayer, &q.layer, !focus_.is_object ? "自動(掛けている画像)" : q.kind == OcclusionKind::Alpha ? "自動(すぐ上のオブジェクト)" : "自動(下の絵の全体)");
+		item_percent("光源の大きさ", item::kOcclusionRadius, &q.radius, 1, "点");
+		tooltip("大きいほど、ゆっくり隠れる。100% で画面の短い辺と同じ半径");
+		if (q.kind != OcclusionKind::Alpha) {
+			item_percent("しきい値", item::kOcclusionThreshold, &q.threshold);
+			item_percent("なだらかさ", item::kOcclusionSoft, &q.soft);
+		}
+		item_percent("弱め方", item::kOcclusionStrength, &q.strength);
+		tooltip("完全に隠れたときに、フレアの明るさを減らす割合");
+		item_percent("大きさも変える", item::kOcclusionShrink, &q.shrink, 1, "変えない");
+		const LightKind kind = focus_.settings.source.kind;
+		if (kind != LightKind::Point && (q.layer > 0 || (focus_.is_object && q.kind == OcclusionKind::Alpha))) {
+			item_check("手前のものだけに隠れる", item::kOcclusionDepth, &q.depth);
+			tooltip("切ると、光源より奥にあるオブジェクトにも隠れる");
+		}
+		// 隠れ具合は本体が描いたときに決まる
+		const std::vector<float>& hidden = focus_.snapshot.hidden;
+		if (!focus_.has_snapshot) item_note("本体の画面に描かれると、ここに反映されます");
+		else if (!focus_.snapshot.occluder) item_note("隠すものがこのフレームにありません");
+		else if (hidden.size() == 1) item_note(("いまの隠れ具合: " + std::to_string(std::lround(hidden[0] * 100)) + "%").c_str());
+		else if (!hidden.empty()) item_note(("隠れている光源: " + std::to_string(std::count_if(hidden.begin(), hidden.end(), [](float h) { return h > 0.5f; })) + " / " + std::to_string(hidden.size()) + "個").c_str());
+	}
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+void Editor::flicker_properties() {
+	namespace item = host::item;
+	host::FlareSettings& s = focus_.settings;
+	FlickerParams& k = s.flicker;
+	if (!plain_header("ちらつき・きらめき", k.kind != FlickerKind::None || s.twinkle > 0)) return;
+	ImGui::PushID("flicker");
+	k.kind = static_cast<FlickerKind>(item_select("種類", item::kFlicker, item::kFlickerList, static_cast<int>(k.kind)));
+	if (k.kind != FlickerKind::None) {
+		double speed = k.speed, seed = k.seed;
+		if (item_track("速さ", item::kFlickerSpeed, &speed, 0, 60, "%.2f 回/秒", "止める")) k.speed = static_cast<float>(speed);
+		item_percent("量", item::kFlickerAmount, &k.amount);
+		if (k.kind == FlickerKind::Blink) item_percent("不規則さ", item::kFlickerIrregular, &k.irregular, 1, "同じ間隔");
+		item_percent("大きさも変える", item::kFlickerSize, &k.size, 1, "変えない");
+		if (item_track("シード", item::kFlickerSeed, &seed, 0, 9999, "%.0f")) k.seed = static_cast<uint32_t>(std::lround(seed));
+		item_check("光源ごとに変える", item::kFlickerEach, &k.each);
+	}
+	item_track("きらめきの量", item::kTwinkle, &s.twinkle, 0, 100, "%.1f%%", "なし");
+	tooltip("Glint・Multi-Glint・Spike Ball・Sparkle・Shimmer・Hoop の筋や粒を、1つずつゆらす");
+	if (s.twinkle > 0) item_track("きらめきの速さ", item::kTwinkleSpeed, &s.twinkle_speed, 0, 60, "%.2f 回/秒", "止める");
+	if (!playing_) item_note("動きは、プレビューの上の ▶ で確かめられます");
 	ImGui::PopID();
 	ImGui::Spacing();
 }
@@ -1215,12 +1361,24 @@ void Editor::element_properties(Element& e) {
 	section("色", true, rows, &e.gradient, [&] { return gradient_editor(&e.gradient, &gradient_stop_); });
 
 	if (can_use_image(e.type)) {
-		section("画像・動画", e.type == ElementType::Image || !e.file.empty(), {}, nullptr, [&] {
-			ImGui::TextWrapped("%s", e.file.empty() ? (e.type == ElementType::Image ? "ファイルを選んでください" : "選ぶと、形の代わりに画像を使います") : file_name(e.file).c_str());
-			if (!e.file.empty()) tooltip(e.file.c_str());
+		section("画像・動画・オブジェクト", e.type == ElementType::Image || !e.file.empty(), {}, nullptr, [&] {
+			const int layer = file_layer(e.file);
+			ImGui::TextWrapped("%s", layer ? layer_label(layer).c_str() : !e.file.empty() ? file_name(e.file).c_str() : e.type == ElementType::Image ? "ファイルかオブジェクトを選んでください" : e.type == ElementType::LensTexture ? "選ぶと、作り付けの模様の代わりに使います" : "選ぶと、形の代わりに使います");
+			if (!e.file.empty() && !layer) tooltip(e.file.c_str());
+			if (layer && linked_ && !focus_.is_object && layer == focus_.layer + 1) item_note("このフレアが付いているオブジェクト自身は使えません");
 			if (ImGui::Button("ファイルを選ぶ…")) defer([this] { choose_media(false); });
+			same_line_if_fits(button_width("オブジェクトを選ぶ"));
+			if (ImGui::Button("オブジェクトを選ぶ")) ImGui::OpenPopup("##object");
+			tooltip("ほかのレイヤーのオブジェクト(文字・図形・動画など)の絵を使う。フレアを選んだ状態で、本体の画面に描かれるとプレビューにも出る");
+			place_popup();
+			if (ImGui::BeginPopup("##object")) {
+				const int picked = layer_choices(layer);
+				if (layers_.empty()) ImGui::TextDisabled("今のフレームに、ほかのオブジェクトがありません");
+				ImGui::EndPopup();
+				if (picked > 0) { e.file = layer_file(picked); return true; }
+			}
 			if (e.file.empty()) return false;
-			ImGui::SameLine();
+			same_line_if_fits(button_width("外す"));
 			if (!ImGui::Button("外す")) return false;
 			e.file.clear();
 			return true;
@@ -1229,9 +1387,12 @@ void Editor::element_properties(Element& e) {
 
 	// 形: 種類ごとの項目。画像を使うときは、画像に効かない形の項目を隠す
 	rows.clear();
-	const bool shaped = e.type != ElementType::Image && can_use_image(e.type);
+	const bool shaped = e.type != ElementType::Image && e.type != ElementType::LensTexture && can_use_image(e.type);
+	if (e.type == ElementType::LensTexture) check(rows, "align", "光源の方へ回す", &e.align, false);
 	for (size_t i = shaped && !e.file.empty() ? static_cast<size_t>(iris::Own) : 0; i < desc.params.size(); i++) {
 		const ParamDesc& d = desc.params[i];
+		const auto pattern = [i] { return i <= lens_texture::Smudge || i == lens_texture::Fiber || i == lens_texture::Rays; };
+		if (e.type == ElementType::LensTexture && !e.file.empty() && pattern()) continue; // 作り付けの模様の項目
 		Row r;
 		r.key = std::string("params.") + d.key;
 		r.label = d.label;
@@ -1278,6 +1439,50 @@ void Editor::element_properties(Element& e) {
 	check(rows, "follow_scale", "全体の大きさ", &e.follow_scale, true);
 	check(rows, "follow_color", "全体の色", &e.follow_color, true);
 	section("全体の設定に従う", false, rows);
+
+	// トリガー: 種類で使わない項目は、隠すだけで一緒にコピーできるようにする
+	rows.clear();
+	Trigger& t = e.trigger;
+	const Trigger none;
+	int type = static_cast<int>(t.type);
+	std::string types;
+	for (int i = 0; i < static_cast<int>(TriggerType::Count); i++) types += std::string(trigger_desc(static_cast<TriggerType>(i)).label) + '\0';
+	Row kind;
+	kind.key = "trigger.type";
+	kind.label = "種類";
+	kind.choice = &type;
+	kind.choices = types.c_str();
+	kind.max = static_cast<float>(TriggerType::Count) - 1;
+	rows.push_back(kind);
+	check(rows, "trigger.from", "光源の位置で測る", &t.by_light, none.by_light);
+	rows.back().hidden = t.type == TriggerType::Light;
+	for (const auto& d : trigger_fields()) {
+		Row r;
+		r.key = std::string("trigger.") + d.key;
+		r.label = d.label;
+		r.number = &(t.*(d.field));
+		r.def = none.*(d.field);
+		r.min = d.min;
+		r.max = d.max;
+		if (d.field == &Trigger::rotation) r.unit = "°";
+		r.hidden = d.field == &Trigger::inner && t.type != TriggerType::Border;
+		if (d.field == &Trigger::outer && t.type != TriggerType::Border) r.label = "離れて消える距離";
+		rows.push_back(r);
+	}
+	Row tint;
+	tint.key = "trigger.color";
+	tint.label = "掛ける色";
+	tint.rgb = t.color.data();
+	tint.def = 0xffffff;
+	rows.push_back(tint);
+	check(rows, "trigger.invert", "範囲の外で効かせる", &t.invert, none.invert);
+	if (t.type == TriggerType::None) for (Row& r : rows) r.hidden = r.key != "trigger.type";
+	section("トリガー", t.type != TriggerType::None, rows);
+	t.type = static_cast<TriggerType>(type);
+	if (t.type != TriggerType::None) {
+		ImGui::Checkbox("範囲をプレビューに出す", &show_trigger_);
+		tooltip("赤い所ほど強く効く。プレビューに出すだけで、フレアの絵には出ない");
+	}
 
 	ImGui::EndDisabled();
 	ImGui::PopID();

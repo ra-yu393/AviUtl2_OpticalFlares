@@ -276,6 +276,34 @@ float edge_factor(float x, float y, float width, float height, const EdgeParams&
 }
 
 //---------------------------------------------------------------------
+// 隠れ具合
+//---------------------------------------------------------------------
+float covered(const SampleGrid& g, const Transform2D& to_picture, float x, float y, float radius) {
+	if (g.w <= 0 || g.h <= 0 || !std::isfinite(x) || !std::isfinite(y)) return 0;
+	const auto at = [&](int cx, int cy) { return cx < 0 || cy < 0 || cx >= g.w || cy >= g.h ? 0.0f : std::clamp(g.value(cx, cy), 0.0f, 1.0f); };
+	const auto sample = [&](float px, float py) {
+		float u, v;
+		if (!to_picture.apply(px, py, &u, &v) || u <= 0 || v <= 0 || u >= 1 || v >= 1) return 0.0f; // 絵の外は何も隠さない
+		// 絵の端では、いちばん外の升目の値をそのまま使う
+		u = std::clamp(u * static_cast<float>(g.w) - 0.5f, 0.0f, static_cast<float>(g.w - 1));
+		v = std::clamp(v * static_cast<float>(g.h) - 0.5f, 0.0f, static_cast<float>(g.h - 1));
+		const int cx = static_cast<int>(u), cy = static_cast<int>(v);
+		const float fx = u - static_cast<float>(cx), fy = v - static_cast<float>(cy);
+		const int nx = std::min(cx + 1, g.w - 1), ny = std::min(cy + 1, g.h - 1);
+		return (at(cx, cy) * (1 - fx) + at(nx, cy) * fx) * (1 - fy) + (at(cx, ny) * (1 - fx) + at(nx, ny) * fx) * fy;
+	};
+	if (!(radius > 0)) return sample(x, y);
+	// 円の中にむらなく点を打つ(ひまわりの種の並び)
+	constexpr int kPoints = 96;
+	float sum = 0;
+	for (int i = 0; i < kPoints; i++) {
+		const float r = radius * std::sqrt((static_cast<float>(i) + 0.5f) / kPoints), a = static_cast<float>(i) * 2.39996323f;
+		sum += sample(x + r * std::cos(a), y + r * std::sin(a));
+	}
+	return sum / kPoints;
+}
+
+//---------------------------------------------------------------------
 // 変換
 //---------------------------------------------------------------------
 bool Transform2D::apply(float x, float y, float* ox, float* oy) const {
@@ -291,6 +319,11 @@ Transform2D Transform2D::then(const Transform2D& n) const {
 	Transform2D r;
 	for (size_t i = 0; i < 3; i++) for (size_t j = 0; j < 3; j++) r.m[i * 3 + j] = n.m[i * 3] * m[j] + n.m[i * 3 + 1] * m[3 + j] + n.m[i * 3 + 2] * m[6 + j];
 	return r;
+}
+
+bool Transform2D::invertible() const {
+	const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) + m[1] * (m[5] * m[6] - m[3] * m[8]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+	return std::isfinite(det) && std::fabs(det) >= 1e-9;
 }
 
 Transform2D Transform2D::inverse() const {

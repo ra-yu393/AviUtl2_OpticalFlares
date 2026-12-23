@@ -1,4 +1,5 @@
 #include "layout.h"
+#include "animate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,16 +11,6 @@ namespace {
 constexpr float kPi = 3.14159265358979f;
 constexpr float kGaussExtent = 2.5f; // shaders.h の GAUSS_EXTENT と同じ。ガウスはここで 0 になる
 constexpr float kMinSigma = 0.75f;   // これより細い線は、太さをここで止めて、その分だけ暗くする(ちらつき防止)
-
-// シードと番号から 0〜1 の乱数。どの環境でも同じ値になる
-float random01(uint32_t seed, uint32_t index, uint32_t salt) {
-	uint64_t x = (static_cast<uint64_t>(seed) << 32) ^ (static_cast<uint64_t>(salt) << 20) ^ index;
-	x += 0x9E3779B97F4A7C15ull;
-	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-	x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-	x ^= x >> 31;
-	return static_cast<float>(x >> 40) / 16777216.0f;
-}
 
 // 0→1 の虹色。平均の明るさがほぼ 1 になる。shaders.h の rainbow と同じ
 Vec3 rainbow(float x) {
@@ -34,6 +25,12 @@ Vec3 rainbow(float x) {
 
 // 色収差は少しずつずらした8枚を重ねるので、ふちがそのずれより鋭いと縞に見える。これより鋭くしない
 constexpr float kChromaStep = 0.3f;
+
+// トリガーによる変化
+struct Boost {
+	float brightness = 1, size = 1, stretch = 1, turn = 0; // turn はラジアン
+	Vec3 color{ 1, 1, 1 };
+};
 
 struct Builder {
 	const FrameParams& f;
@@ -67,8 +64,40 @@ struct Builder {
 		return mul(color.srgb_to_work, { srgb_to_linear(srgb[0]), srgb_to_linear(srgb[1]), srgb_to_linear(srgb[2]) });
 	}
 
+	// 位置 (x, y) にある要素の、トリガーによる変化
+	Boost boost(const Element& e, float x, float y) const {
+		Boost b;
+		const Trigger& t = e.trigger;
+		if (t.type == TriggerType::None) return b;
+		const TriggerSpace space{ width, height, f.unit, { f.light[0], f.light[1] }, { f.center[0], f.center[1] } };
+		const float k = trigger_amount(t, x, y, space);
+		if (!(k > 0)) return b;
+		b.brightness += (t.brightness - 1) * k;
+		b.size += (t.size - 1) * k;
+		b.stretch += (t.stretch - 1) * k;
+		b.turn = t.rotation * k * kPi / 180.0f;
+		const Vec3 c = work(t.color);
+		for (size_t i = 0; i < 3; i++) b.color[i] += (c[i] - 1) * k;
+		return b;
+	}
+
+	// きらめきでの倍率。sensitivity は効きやすさ
+	float twinkle(const Element& e, uint32_t index, float sensitivity = 1.0f) const {
+		return f.twinkle > 0 ? 1.0f - std::min(f.twinkle * sensitivity, 1.0f) * twinkle_level(e.seed, index, f.twinkle_phase * e.speed) : 1.0f;
+	}
+	// シェーダーで模様を作る要素のきらめき
+	void twinkle(const Element& e, Instance* s) const {
+		if (!(f.twinkle > 0)) return;
+		const TwinkleStep t = twinkle_step(f.twinkle_phase * e.speed);
+		const auto key = [](int64_t cell) { return static_cast<float>(((cell % 1021) + 1021) % 1021) * 17.0f + 300.0f; };
+		s->q[0] = std::min(f.twinkle, 1.0f);
+		s->q[1] = t.mix;
+		s->q[2] = key(t.cell);
+		s->q[3] = key(t.cell + 1);
+	}
+
 	// 色・色収差・合成など、要素で共通のところ
-	Instance base(const Element& e, float x, float y, Shape shape) const {
+	Instance base(const Element& e, float x, float y, Shape shape, const Boost& boost) const {
 		Instance s{};
 		s.pos[0] = x;
 		s.pos[1] = y;
@@ -82,12 +111,12 @@ struct Builder {
 		s.chroma = e.chroma * 0.25f; // 1 で外側の色が ±25% ずれる
 		s.screen = e.blend == BlendMode::Screen ? 1.0f : 0.0f;
 		const size_t n = std::min(e.gradient.size(), kMaxStops);
-		const float gain = e.brightness * (e.follow_brightness ? f.brightness * global.brightness : 1.0f);
+		const float gain = e.brightness * boost.brightness * (e.follow_brightness ? f.brightness * global.brightness : 1.0f);
 		for (size_t i = 0; i < kMaxStops; i++) {
 			const ColorStop stop = n ? e.gradient[std::min(i, n - 1)] : ColorStop{};
 			const Vec3 c = work(stop.rgb);
 			const float l = color.luma[0] * c[0] + color.luma[1] * c[1] + color.luma[2] * c[2];
-			for (size_t k = 0; k < 3; k++) s.color[i][k] = (e.follow_color ? (f.colorize ? l : c[k]) * tint_linear[k] : c[k]) * gain;
+			for (size_t k = 0; k < 3; k++) s.color[i][k] = (e.follow_color ? (f.colorize ? l : c[k]) * tint_linear[k] : c[k]) * boost.color[k] * gain;
 			s.color[i][3] = stop.pos;
 		}
 		return s;
@@ -188,7 +217,42 @@ struct Builder {
 		s.p[0] = hx; s.p[1] = hy;
 		s.p[2] = e.type == ElementType::Image ? e.params[image::Black] : 0.0f;
 		s.p[3] = info.linear ? 1.0f : 0.0f;
+		s.q[0] = info.premultiplied ? 1.0f : 0.0f;
 		push(s, gain);
+	}
+
+	// レンズの模様。レンズ(画面)に固定で、光の近くだけ見える
+	void lens_texture(const Element& e, float x, float y, float angle, float unit, const Boost& boost) const {
+		Instance s = base(e, width * 0.5f, height * 0.5f, Shape::LensTexture, boost);
+		const auto& p = e.params;
+		s.arc = -1;
+		s.chroma = 0;
+		s.lmax[0] = width * 0.5f; s.lmax[1] = height * 0.5f;
+		s.lmin[0] = -s.lmax[0]; s.lmin[1] = -s.lmax[1];
+		s.p[0] = x - width * 0.5f; s.p[1] = y - height * 0.5f;
+		s.p[2] = std::max(p[lens_texture::Reach] * e.size * boost.size * unit, 1.0f); // size は光の届く範囲に効く
+		s.p[7] = angle;
+		s.q[3] = p[lens_texture::Falloff];
+		const int m = find_media(media, e);
+		if (m >= 0) {
+			// 画面をちょうど覆う大きさが 1。回して足りなくなった所は、折り返して埋める
+			const MediaInfo& info = media[static_cast<size_t>(m)];
+			const float hy = std::max(height, width / info.aspect) * 0.5f * p[lens_texture::Scale];
+			s.type = static_cast<float>(Shape::LensImage);
+			s.media = static_cast<float>(m);
+			s.p[3] = info.linear ? 1.0f : 0.0f;
+			s.p[4] = hy * info.aspect; s.p[5] = hy;
+			s.q[0] = info.premultiplied ? 1.0f : 0.0f;
+		} else {
+			s.p[3] = p[lens_texture::Scale] * f.unit;
+			s.p[4] = p[lens_texture::Dust];
+			s.p[5] = p[lens_texture::Scratch];
+			s.p[6] = p[lens_texture::Smudge];
+			s.p[9] = random01(e.seed, 0, 50) * 97.0f;
+			s.q[0] = p[lens_texture::Fiber];
+			s.q[1] = p[lens_texture::Rays];
+		}
+		push(s);
 	}
 
 	void element(const Element& e) const {
@@ -201,13 +265,16 @@ struct Builder {
 		};
 		float x, y;
 		place(e.position, 0, 0, &x, &y);
-		float angle = (e.rotation + f.rotation) * kPi / 180.0f;
+		// たくさん並ぶ要素は、1つずつの位置で効かせる
+		const bool pieces = e.type == ElementType::MultiIris || e.type == ElementType::Orbs;
+		const Boost whole = pieces ? Boost{} : boost(e, x, y);
+		float angle = (e.rotation + f.rotation) * kPi / 180.0f + whole.turn;
 		if (e.align && (vx != 0 || vy != 0)) angle += axis;
 		const float ca = std::cos(angle), sa = std::sin(angle);
-		const float half = e.size * unit * 0.5f;
+		const float half = e.size * whole.size * unit * 0.5f;
 		if (!(half > 0)) return;
 		// 縦横比は面積が変わらないように縦と横に分ける
-		const float ax = std::sqrt(e.aspect * global.aspect), ay = 1.0f / ax;
+		const float ax = std::sqrt(e.aspect * global.aspect * whole.stretch), ay = 1.0f / ax;
 		const auto& p = e.params;
 		// 要素の座標(縦横比を掛ける前)の角度を、画面上の向きと伸びにする
 		const auto spoke = [&](float a, float* wx, float* wy) {
@@ -220,7 +287,7 @@ struct Builder {
 		const auto random = [&](uint32_t n, uint32_t salt) { return random01(e.seed, n, salt); };
 		// 円い形の共通の用意
 		const auto disc = [&](Shape shape, float ext) {
-			Instance s = base(e, x, y, shape);
+			Instance s = base(e, x, y, shape, whole);
 			s.dir[0] = ca; s.dir[1] = sa;
 			s.p[0] = half * ax; s.p[1] = half * ay;
 			s.lmax[0] = s.p[0] * ext; s.lmax[1] = s.p[1] * ext;
@@ -231,7 +298,7 @@ struct Builder {
 
 		switch (e.type) {
 		case ElementType::Glow: {
-			Instance s = base(e, x, y, Shape::Glow);
+			Instance s = base(e, x, y, Shape::Glow, whole);
 			const float hx = half * ax, hy = half * ay;
 			s.dir[0] = ca; s.dir[1] = sa;
 			s.lmax[0] = hx; s.lmax[1] = hy;
@@ -243,7 +310,7 @@ struct Builder {
 			break;
 		}
 		case ElementType::Ring: {
-			Instance s = base(e, x, y, Shape::Ring);
+			Instance s = base(e, x, y, Shape::Ring, whole);
 			const float hx = half * ax, hy = half * ay;
 			const float min_soft = std::max(kMinSigma / std::max(std::min(hx, hy), kMinSigma), s.chroma * kChromaStep);
 			const float flat = p[ring::Thickness] * 0.5f;
@@ -258,15 +325,15 @@ struct Builder {
 			break;
 		}
 		case ElementType::Glint: {
-			const Instance s = base(e, x, y, Shape::Ray);
+			const Instance s = base(e, x, y, Shape::Ray, whole);
 			const int count = static_cast<int>(p[glint::Count]);
 			for (int i = 0; i < count; i++) {
 				const auto n = static_cast<uint32_t>(i);
 				const float jitter = (random01(e.seed, n, 1) - 0.5f) * p[glint::AngleRandom];
 				const float a = (static_cast<float>(i) + jitter) / static_cast<float>(count) * 2.0f * kPi;
 				float wx, wy;
-				const float length = half * spoke(a, &wx, &wy) * (1.0f - p[glint::LengthRandom] * animated(e, n, 2));
-				const float gain = (1.0f - p[glint::BrightRandom] * animated(e, n, 3)) * arc_gain(s, a);
+				const float length = half * spoke(a, &wx, &wy) * (1.0f - p[glint::LengthRandom] * animated(e, n, 2)) * twinkle(e, n, 0.6f);
+				const float gain = (1.0f - p[glint::BrightRandom] * animated(e, n, 3)) * twinkle(e, n) * arc_gain(s, a);
 				ray(s, wx, wy, length, p[glint::Thickness] * half, p[glint::Taper], p[glint::Falloff], false, gain);
 			}
 			break;
@@ -279,7 +346,7 @@ struct Builder {
 				const float off = i == 0 ? 0.0f : (random01(e.seed, n, 1) * 2.0f - 1.0f) * p[streak::Spread] * half * ay;
 				const float length = half * ax * (i == 0 ? 1.0f : 1.0f - p[streak::LengthRandom] * random01(e.seed, n, 2));
 				const float gain = i == 0 ? 1.0f : 1.0f - p[streak::BrightRandom] * random01(e.seed, n, 3);
-				const Instance s = base(e, x - off * sa, y + off * ca, Shape::Ray);
+				const Instance s = base(e, x - off * sa, y + off * ca, Shape::Ray, whole);
 				ray(s, ca, sa, length, p[streak::Thickness] * half * ay, p[streak::Taper], p[streak::Falloff], true, gain);
 			}
 			break;
@@ -291,10 +358,10 @@ struct Builder {
 				// 円の中に一様に散らす。1つ目は中心
 				const float r = j == 0 ? 0.0f : std::sqrt(random(n, 1)) * p[multi_glint::Spread] * half, a = random(n, 2) * 2 * kPi;
 				const float lx = std::cos(a) * r * ax, ly = std::sin(a) * r * ay;
-				Instance s = base(e, x + lx * ca - ly * sa, y + lx * sa + ly * ca, Shape::Ray);
+				Instance s = base(e, x + lx * ca - ly * sa, y + lx * sa + ly * ca, Shape::Ray, whole);
 				set_color_gain(s, rainbow(random(n, 3)), p[multi_glint::HueRandom]);
-				const float size = 0.25f * half * (j == 0 ? 1.0f : 1.0f - p[multi_glint::SizeRandom] * random(n, 4));
-				const float bright = (j == 0 ? 1.0f : 1.0f - p[multi_glint::BrightRandom] * animated(e, n, 5)) * arc_gain(s, a);
+				const float size = 0.25f * half * (j == 0 ? 1.0f : 1.0f - p[multi_glint::SizeRandom] * random(n, 4)) * twinkle(e, n, 0.6f);
+				const float bright = (j == 0 ? 1.0f : 1.0f - p[multi_glint::BrightRandom] * animated(e, n, 5)) * twinkle(e, n) * arc_gain(s, a);
 				for (int i = 0; i < count; i++) {
 					const float ra = angle + static_cast<float>(i) / static_cast<float>(count) * 2 * kPi;
 					const float length = size * (1.0f - p[multi_glint::LengthRandom] * random(n * 64 + static_cast<uint32_t>(i), 6));
@@ -310,6 +377,7 @@ struct Builder {
 			s.p[4] = p[hoop::Density];
 			s.p[5] = p[hoop::Contrast];
 			s.p[6] = p[hoop::LengthRandom];
+			twinkle(e, &s);
 			s.p[8] = evo;
 			s.p[9] = random(0, 50) * 97.0f;
 			s.p[10] = std::max(half * std::min(ax, ay), 1.0f);
@@ -318,7 +386,7 @@ struct Builder {
 		}
 		case ElementType::Iris:
 		case ElementType::Polygon:
-			iris(e, base(e, x, y, Shape::Iris), half * ax, half * ay, ca, sa, 1.0f, 0);
+			iris(e, base(e, x, y, Shape::Iris, whole), half * ax, half * ay, ca, sa, 1.0f, 0);
 			break;
 		case ElementType::MultiIris: {
 			const int count = static_cast<int>(p[multi_iris::Count]);
@@ -329,11 +397,13 @@ struct Builder {
 				const float side = (random(n, 2) - 0.5f) * p[multi_iris::Scatter];
 				float ix, iy;
 				place(e.position + (t - 0.5f) * p[multi_iris::Range], -std::sin(axis) * side, std::cos(axis) * side, &ix, &iy);
-				Instance s = base(e, ix, iy, Shape::Iris);
+				const Boost b = boost(e, ix, iy);
+				const float stretch = std::sqrt(b.stretch);
+				Instance s = base(e, ix, iy, Shape::Iris, b);
 				set_color_gain(s, rainbow(random(n, 3)), p[multi_iris::HueRandom]);
-				const float k = 1.0f - p[multi_iris::SizeRandom] * random(n, 4);
-				const float turn = angle + p[multi_iris::RotationRandom] * random(n, 5) * 2 * kPi;
-				iris(e, s, half * ax * k, half * ay * k, std::cos(turn), std::sin(turn), 1.0f - p[multi_iris::BrightRandom] * random(n, 6), n);
+				const float k = (1.0f - p[multi_iris::SizeRandom] * random(n, 4)) * b.size;
+				const float turn = angle + b.turn + p[multi_iris::RotationRandom] * random(n, 5) * 2 * kPi;
+				iris(e, s, half * ax * k * stretch, half * ay * k / stretch, std::cos(turn), std::sin(turn), 1.0f - p[multi_iris::BrightRandom] * random(n, 6), n);
 			}
 			break;
 		}
@@ -350,11 +420,13 @@ struct Builder {
 				const float px = ox + lx * ca - ly * sa, py = oy + lx * sa + ly * ca;
 				const float d2 = ((px - x) * (px - x) + (py - y) * (py - y)) / (reach * reach);
 				const float light = 1.0f / ((1.0f + d2) * (1.0f + d2));
-				Instance s = base(e, px, py, Shape::Iris);
+				const Boost b = boost(e, px, py);
+				const float stretch = std::sqrt(b.stretch), turn = angle + b.turn;
+				Instance s = base(e, px, py, Shape::Iris, b);
 				s.arc = -1;
 				set_color_gain(s, rainbow(random(n, 3)), p[orbs::HueRandom]);
-				const float size = p[orbs::OrbSize] * unit * 0.5f * (1.0f - p[orbs::SizeRandom] * random(n, 4));
-				iris(e, s, size, size, ca, sa, light * (1.0f - p[orbs::BrightRandom] * animated(e, n, 5)), n);
+				const float size = p[orbs::OrbSize] * unit * 0.5f * (1.0f - p[orbs::SizeRandom] * random(n, 4)) * b.size;
+				iris(e, s, size * stretch, size / stretch, std::cos(turn), std::sin(turn), light * (1.0f - p[orbs::BrightRandom] * animated(e, n, 5)), n);
 			}
 			break;
 		}
@@ -366,9 +438,9 @@ struct Builder {
 				const float r = inner + (1.0f - inner) * random(n, 2);
 				float wx, wy;
 				const float k = spoke(a, &wx, &wy) * half;
-				Instance s = base(e, x + wx * k * r, y + wy * k * r, Shape::Ray);
+				Instance s = base(e, x + wx * k * r, y + wy * k * r, Shape::Ray, whole);
 				// ばらつきは2乗して、強く光る粒を少なくする
-				const float b = 1.0f - p[sparkle::BrightRandom] * animated(e, n, 3);
+				const float b = (1.0f - p[sparkle::BrightRandom] * animated(e, n, 3)) * twinkle(e, n);
 				const float length = p[sparkle::Length] * half * (1.0f - p[sparkle::LengthRandom] * random(n, 4));
 				ray(s, wx, wy, length, p[sparkle::Thickness] * half, 1.0f, 1.0f, true, b * b * std::exp(-p[sparkle::Falloff] * r) * arc_gain(s, a));
 			}
@@ -382,6 +454,7 @@ struct Builder {
 			s.p[5] = p[shimmer::Contrast];
 			s.p[6] = p[shimmer::Detail];
 			s.p[7] = p[shimmer::LengthRandom];
+			twinkle(e, &s);
 			s.p[8] = evo;
 			s.p[9] = random(0, 50) * 97.0f;
 			s.p[10] = std::max(half * std::min(ax, ay), 1.0f);
@@ -395,9 +468,9 @@ struct Builder {
 				const float a = random(n, 1) * 2 * kPi, inner = p[spike_ball::Inner];
 				float wx, wy;
 				const float k = spoke(a, &wx, &wy) * half;
-				Instance s = base(e, x + wx * k * inner, y + wy * k * inner, Shape::Ray);
-				const float length = k * (1.0f - inner) * (1.0f - p[spike_ball::LengthRandom] * animated(e, n, 2));
-				const float gain = (1.0f - p[spike_ball::BrightRandom] * animated(e, n, 3)) * arc_gain(s, a);
+				Instance s = base(e, x + wx * k * inner, y + wy * k * inner, Shape::Ray, whole);
+				const float length = k * (1.0f - inner) * (1.0f - p[spike_ball::LengthRandom] * animated(e, n, 2)) * twinkle(e, n, 0.6f);
+				const float gain = (1.0f - p[spike_ball::BrightRandom] * animated(e, n, 3)) * twinkle(e, n) * arc_gain(s, a);
 				ray(s, wx, wy, length, p[spike_ball::Thickness] * half, p[spike_ball::Taper], p[spike_ball::Falloff], false, gain);
 			}
 			break;
@@ -420,7 +493,7 @@ struct Builder {
 			for (int i = 0; i < count; i++) {
 				const auto n = static_cast<uint32_t>(i);
 				const float off = (static_cast<float>(i) - static_cast<float>(count - 1) * 0.5f) * p[stripe::Spacing] * half * ay;
-				Instance s = base(e, x - off * sa, y + off * ca, Shape::Bar);
+				Instance s = base(e, x - off * sa, y + off * ca, Shape::Bar, whole);
 				s.arc = -1;
 				s.dir[0] = ca; s.dir[1] = sa;
 				const float hy = p[stripe::Thickness] * half * ay * (1.0f - p[stripe::WidthRandom] * random(n, 1));
@@ -434,28 +507,13 @@ struct Builder {
 			}
 			break;
 		}
-		case ElementType::LensTexture: {
-			// 模様はレンズ(画面)に固定で、光の近くだけ見える。size は光の届く範囲に効く
-			Instance s = base(e, width * 0.5f, height * 0.5f, Shape::LensTexture);
-			s.arc = -1;
-			s.chroma = 0;
-			s.lmax[0] = width * 0.5f; s.lmax[1] = height * 0.5f;
-			s.lmin[0] = -s.lmax[0]; s.lmin[1] = -s.lmax[1];
-			s.p[0] = x - width * 0.5f; s.p[1] = y - height * 0.5f;
-			s.p[2] = std::max(p[lens_texture::Reach] * e.size * unit, 1.0f);
-			s.p[3] = p[lens_texture::Scale] * f.unit;
-			s.p[4] = p[lens_texture::Dust];
-			s.p[5] = p[lens_texture::Scratch];
-			s.p[6] = p[lens_texture::Smudge];
-			s.p[7] = angle;
-			s.p[9] = random(0, 50) * 97.0f;
-			push(s);
+		case ElementType::LensTexture:
+			lens_texture(e, x, y, angle, unit, whole);
 			break;
-		}
 		case ElementType::Image: {
 			const int m = find_media(media, e);
 			if (m < 0) break; // 読めない画像は描かない(理由は読み込みのときにログへ出す)
-			Instance s = base(e, x, y, Shape::Image);
+			Instance s = base(e, x, y, Shape::Image, whole);
 			s.dir[0] = ca; s.dir[1] = sa;
 			picture(e, s, m, half * ax, half * ay, 1.0f);
 			break;
