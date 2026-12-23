@@ -166,6 +166,8 @@ float2 shape(float2 l, VSOut i) {
 		// 絶対値の角度で折り返せるように、頂点を +X に置く
 		a = abs(a - seg * floor(a / seg + 0.5));
 		float f = lerp(r * (cos(a) + sin(a) * i.p0.w), r, i.p1.x);   // 中心 0、ふち 1
+		// レンズの縁の影: q = 中心 xy, 半径(0 なら無し)。重なった所だけが残る
+		if (i.q.z > 0.0) f = max(f, 1.0 + length(n - i.q.xy) - i.q.z);
 		float edge = 1.0 - smoothstep(1.0 - i.p1.y, 1.0 + i.p1.y, f);
 		float s = saturate(f);
 		float fill = i.p1.z * lerp(1.0, s * s * s, i.p1.w);

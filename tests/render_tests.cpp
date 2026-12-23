@@ -6,6 +6,7 @@
 
 #include "check.h"
 #include "core/log.h"
+#include "flare/lens.h"
 #include "flare/presets.h"
 #include "gpu/flare_renderer.h"
 #include "gpu/grid_sampler.h"
@@ -540,6 +541,61 @@ void test_media() {
 	media = nullptr;
 }
 
+// ゴーストの自動配置
+void test_lens_ghosts() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	const auto sum = [](const Image& im) { double v = 0; for (size_t i = 0; i < im.px.size(); i += 4) v += im.px[i] + im.px[i + 1] + im.px[i + 2]; return v; };
+	const FrameParams f = frame_for(480, 270, 0.1f, 0.15f);
+	for (int l = 0; l < lens::kLensCount; l++) {
+		FlareDef d = single(ElementType::LensGhosts);
+		Element& e = d.elements[0];
+		e.brightness = 0.05f;
+		e.params[lens_ghosts::Lens] = static_cast<float>(l);
+		e.params[iris::Texture] = 0;
+		const Image clipped = draw(480, 270, d, f, fin);
+		e.params[lens_ghosts::Vignette] = 0;
+		const Image whole = draw(480, 270, d, f, fin);
+		CHECK(all_finite(clipped) && all_finite(whole));
+		CHECK(sum(clipped) > 0 && sum(clipped) < sum(whole)); // 縁で欠けた分だけ暗い
+		// 1つずつの Iris に分けても、同じ絵になる
+		FlareDef split;
+		split.elements = lens::split(e);
+		const float diff = max_diff(whole, draw(480, 270, split, f, fin));
+		std::printf("  レンズ %d: 欠けで %.0f%% に、分けたときの差 %.4f\n", l, sum(clipped) / sum(whole) * 100, diff);
+		CHECK(diff < 0.01f);
+	}
+	// 縁の影で欠けた所は真っ暗で、残った所は光る。1つだけ描いて調べる
+	FlareDef d = single(ElementType::LensGhosts);
+	Element& e = d.elements[0];
+	e.params[lens_ghosts::Count] = 1;
+	e.params[iris::Texture] = 0;
+	e.params[iris::Roundness] = 1;
+	e.params[iris::Softness] = 0.01f;
+	int checked = 0;
+	for (int l = 0; l < lens::kLensCount; l++) for (uint32_t seed = 1; seed < 12; seed++) for (int i = 1; i < 9; i++) {
+		e.params[lens_ghosts::Lens] = static_cast<float>(l);
+		e.params[lens_ghosts::Stop] = 2.8f;
+		e.seed = seed;
+		const FrameParams g = frame_for(480, 270, 0.5f - 0.055f * static_cast<float>(i), 0.5f);
+		const float apart = (g.center[0] - g.light[0]) / g.unit;
+		const auto list = lens::solve(lens::settings_of(e, apart));
+		if (checked >= 4 || list.empty() || !(list[0].clip_radius > 0) || list[0].radius < 0.05f || list[0].radius > 0.4f) continue;
+		const float x = g.center[0] - list[0].position * apart * g.unit, r = list[0].radius * g.unit; // 光源は左にある
+		// 光軸の上で、影の縁から像の中へ 0.3 入った所と、外へ 0.3 出た所(光源の向きが正)
+		const float side = list[0].clip_center > 0 ? -1.0f : 1.0f, rim = list[0].clip_center + side * list[0].clip_radius;
+		const float in = rim - side * 0.3f, out = rim + side * 0.3f;
+		if (std::fabs(in) > 0.8f || std::fabs(out) > 0.8f || x - r < 1 || x + r > 479) continue;
+		const Image im = draw(480, 270, d, g, fin);
+		const auto light = [&](float u) { const auto p = im.at(static_cast<int>(x - u * r), 135); return p[0] + p[1] + p[2]; };
+		CHECK(light(in) > 0.05f && light(out) < 0.002f);
+		checked++;
+	}
+	std::printf("  縁の影: %d 個を調べた\n", checked);
+	CHECK(checked >= 2);
+}
+
 // レンズテクスチャの新しい項目
 void test_lens_texture() {
 	FinishParams fin;
@@ -658,6 +714,7 @@ int main(int argc, char** argv) {
 	test_extremes();
 	test_screen();
 	test_media();
+	test_lens_ghosts();
 	test_lens_texture();
 	test_evolution();
 	test_twinkle();

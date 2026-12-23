@@ -77,7 +77,7 @@ private:
 // 一覧や重ね順に出す、要素1つだけのフレア
 const FlareDef& element_sample(ElementType type);
 inline std::string element_key(ElementType type) { return std::string("type/") + type_desc(type).key; }
-inline bool element_centered(ElementType type) { return type != ElementType::MultiIris; }
+inline bool element_centered(ElementType type) { return type != ElementType::MultiIris && type != ElementType::LensGhosts; }
 ImTextureRef texture_ref(ID3D11ShaderResourceView* srv);
 
 } // namespace flare::ui

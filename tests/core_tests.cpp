@@ -7,6 +7,7 @@
 #include "flare/json.h"
 #include "flare/layout.h"
 #include "flare/model.h"
+#include "flare/lens.h"
 #include "flare/presets.h"
 #include <cstring>
 #include <cmath>
@@ -807,7 +808,240 @@ static void test_covered() {
 	for (int x = 100; x <= 300; x += 5) { const float v = covered(g, to, static_cast<float>(x), 100, 60); CHECK(v >= last - 0.02f); last = v; } // 近づくほど隠れる
 }
 
+// 近似を使わない光線の追跡(2次元、スネルの法則)。センサーでの高さを返す
+static double exact_ray(const lens::Lens& lens, double end, double z, double y, double slope, int near_side, int far_side) {
+	const auto& s = lens.surfaces;
+	const int n = static_cast<int>(s.size());
+	std::vector<double> at{ 0 };
+	for (const auto& f : s) at.push_back(at.back() + static_cast<double>(f.gap));
+	double dz = 1 / std::sqrt(1 + slope * slope), dy = slope * dz;
+	const auto index = [&](int k) { return k < 0 ? 1.0 : static_cast<double>(s[static_cast<size_t>(k)].index); };
+	const auto meet = [&](int k, bool mirror) {
+		const double r = static_cast<double>(s[static_cast<size_t>(k)].radius), v = at[static_cast<size_t>(k)];
+		double nz = -1, ny = 0, t;
+		if (r == 0) t = (v - z) / dz;
+		else {
+			// 円との交点のうち、面の頂点に近いほう
+			const double cz = z - (v + r), b = cz * dz + y * dy, c = cz * cz + y * y - r * r, q = std::sqrt(b * b - c);
+			t = std::fabs(z + (-b - q) * dz - v) < std::fabs(z + (-b + q) * dz - v) ? -b - q : -b + q;
+		}
+		z += t * dz; y += t * dy;
+		if (r != 0) { nz = (z - (v + r)) / r; ny = y / r; }
+		double cs = -(dz * nz + dy * ny);
+		if (cs < 0) { nz = -nz; ny = -ny; cs = -cs; }
+		if (mirror) { dz += 2 * cs * nz; dy += 2 * cs * ny; return; }
+		const double from = dz > 0 ? index(k - 1) : index(k), to = dz > 0 ? index(k) : index(k - 1), e = from / to;
+		const double w = e * cs - std::sqrt(1 - e * e * (1 - cs * cs));
+		dz = e * dz + w * nz; dy = e * dy + w * ny;
+	};
+	if (far_side < 0) for (int k = 0; k < n; k++) meet(k, false);
+	else {
+		for (int k = 0; k < far_side; k++) meet(k, false);
+		meet(far_side, true);
+		for (int k = far_side - 1; k > near_side; k--) meet(k, false);
+		meet(near_side, true);
+		for (int k = near_side + 1; k < n; k++) meet(k, false);
+	}
+	return y + (end - z) / dz * dy;
+}
+
+// レンズの形と、ゴーストの計算
+static void test_lens() {
+	CHECK(lens::lenses().size() == static_cast<size_t>(lens::kLensCount));
+	double worst = 0;
+	size_t checked = 0;
+	for (int l = 0; l < lens::kLensCount; l++) {
+		const lens::Lens& lens = lens::lens_of(l);
+		lens::Settings s;
+		s.lens = l;
+		s.count = 1000;
+		CHECK(lens.back > 0.2f && lens.stop > 0 && lens.stop + 1 < static_cast<int>(lens.surfaces.size()) && lens.surfaces[static_cast<size_t>(lens.stop)].index == 1);
+		// 形: 縁は球面の中に収まり、となりの面と交わらない
+		const auto sag = [&](size_t k) {
+			const float r = std::fabs(lens.surfaces[k].radius), h = lens.rims[k];
+			if (r == 0) return 0.0f;
+			CHECK(h < r);
+			return (r - std::sqrt(r * r - h * h)) * (lens.surfaces[k].radius > 0 ? 1.0f : -1.0f);
+		};
+		for (size_t k = 0; k + 1 < lens.surfaces.size(); k++) CHECK(lens.surfaces[k].gap + sag(k + 1) - sag(k) > -0.01f);
+
+		// 光軸に平行な光は、センサーの上で光軸に集まる。焦点距離は 1
+		CHECK_NEAR(lens::trace(s, 0, 1, nullptr).back().y, 0, 1e-4);
+		const auto path = lens::trace(s, 0, 1, nullptr);
+		CHECK_NEAR(path[1].y / ((path[path.size() - 2].y - path.back().y) / lens.back), 1, 0.01);
+
+		// 近軸の計算が、近似しない追跡と、光軸の近くで合う
+		const float field = 0.004f, h = 0.02f;
+		const auto exact = [&](float x, const lens::Ghost* g) {
+			const auto p = lens::trace(s, field, x, g);
+			// 1つ目の面の位置は面のふくらみの分だけずれているが、高さは面の頂点でのもの。そこから向きを出す
+			const double slope = static_cast<double>(p[1].y - p[0].y) / 0.3;
+			const double got = exact_ray(lens, static_cast<double>(p.back().z), static_cast<double>(p[0].z), static_cast<double>(p[0].y), slope, g ? g->second : -1, g ? g->first : -1);
+			worst = std::max(worst, std::fabs(got - static_cast<double>(p.back().y)) / (std::fabs(static_cast<double>(p.back().y)) + 0.002));
+			checked++;
+			return got;
+		};
+		const double light = exact(0, nullptr);
+		s.vignette = 0;
+		const auto ghosts = lens::solve(s);
+		CHECK(ghosts.size() >= 10);
+		for (const lens::Ghost& g : ghosts) {
+			CHECK(g.first > g.second && g.second >= 0 && g.gain > 0 && g.gain <= 1 && g.radius > 0 && std::isfinite(g.position) && g.dispersion >= 0 && g.dispersion <= 1 && g.clip_radius == 0);
+			CHECK_NEAR(std::max({ g.tint[0], g.tint[1], g.tint[2] }), 1, 1e-5);
+			const double center = exact(0, &g), edge = exact(h, &g);
+			if (g.second <= lens.stop) continue; // はね返ったあとで絞りを通る像は、入る光と絞りの位置の関係が違う
+			CHECK_NEAR(center / light, g.position, 0.01 + 0.01 * std::fabs(static_cast<double>(g.position)));
+			const double radius = std::fabs(edge - center) / static_cast<double>(h) / (24.0 / static_cast<double>(lens.focal));
+			CHECK_NEAR(std::sqrt(radius * radius + 0.006 * 0.006), g.radius, 0.002 + 0.01 * static_cast<double>(g.radius));
+		}
+	}
+	std::printf("  レンズ: 近似しない追跡と %zu 本を比べて、ずれは最大 %.2f%%\n", checked, worst * 100);
+	CHECK(worst < 0.02);
+
+	// 光源の位置で変わるのは、欠けだけ(動かしても、選ばれる像・明るさ・大きさが変わらない)
+	size_t clipped = 0, hidden = 0;
+	for (int l = 0; l < lens::kLensCount; l++) {
+		lens::Settings s;
+		s.lens = l;
+		const auto base = lens::solve(s);
+		CHECK(base.size() <= 20);
+		for (float field = 0; field < 2; field += 0.05f) {
+			s.field = field;
+			const auto list = lens::solve(s);
+			size_t at = 0;
+			for (const lens::Ghost& g : list) {
+				while (at < base.size() && (base[at].first != g.first || base[at].second != g.second)) at++;
+				CHECK(at < base.size() && base[at].gain == g.gain && base[at].radius == g.radius && base[at].position == g.position && base[at].tint == g.tint);
+				if (g.clip_radius > 0) clipped++;
+			}
+			hidden += base.size() - list.size();
+		}
+		// 絞り込むと小さくなり、並びは変わらない。シードは色だけを変える
+		s.field = 0;
+		s.count = 1000;
+		s.stop = 4;
+		const auto open = lens::solve(s);
+		s.stop = 8;
+		const auto closed = lens::solve(s);
+		const auto same = [](const std::vector<lens::Ghost>& list, const lens::Ghost& g) {
+			const auto it = std::find_if(list.begin(), list.end(), [&](const lens::Ghost& x) { return x.first == g.first && x.second == g.second; });
+			return it == list.end() ? nullptr : &*it;
+		};
+		for (const lens::Ghost& g : closed) if (const lens::Ghost* o = same(open, g)) {
+			if (g.radius > 0.05f) CHECK_NEAR(o->radius / g.radius, 2, 0.02);
+			CHECK_NEAR(o->position, g.position, 1e-4);
+		}
+		s.seed = 9;
+		float moved = 0;
+		for (const lens::Ghost& g : lens::solve(s)) if (const lens::Ghost* o = same(closed, g)) {
+			CHECK(o->radius == g.radius && o->position == g.position);
+			for (size_t k = 0; k < 3; k++) moved = std::max(moved, std::fabs(o->tint[k] - g.tint[k]));
+		}
+		CHECK(moved > 0.2f);
+		s.coating = 0; // コーティングが無ければ、色は付かない
+		for (const lens::Ghost& g : lens::solve(s)) for (float c : g.tint) CHECK_NEAR(c, 1, 1e-5);
+	}
+	std::printf("  レンズの縁: %zu 個が欠け、%zu 個が隠れた\n", clipped, hidden);
+	CHECK(clipped > 50 && hidden > 0);
+	// 光源をゆっくり動かしたとき、欠けて残る面積が急に変わらない(ちらついて見えない)
+	const auto rest = [](const lens::Ghost& g) {
+		if (!(g.clip_radius > 0)) return 1.0f;
+		int in = 0, all = 0;
+		for (int y = -15; y <= 15; y++) for (int x = -15; x <= 15; x++) {
+			const float u = static_cast<float>(x) / 15, v = static_cast<float>(y) / 15;
+			if (u * u + v * v > 1) continue;
+			all++;
+			if (std::hypot(u - g.clip_center, v) < g.clip_radius) in++;
+		}
+		return static_cast<float>(in) / static_cast<float>(all);
+	};
+	float jump = 0;
+	for (int l = 0; l < lens::kLensCount; l++) {
+		lens::Settings s;
+		s.lens = l;
+		std::array<float, 64 * 64> last{};
+		for (float field = 0; field < 1; field += 0.004f) {
+			s.field = field;
+			std::array<float, 64 * 64> now{};
+			for (const lens::Ghost& g : lens::solve(s)) now[static_cast<size_t>(g.first * 64 + g.second)] = rest(g);
+			if (field > 0) for (size_t i = 0; i < now.size(); i++) jump = std::max(jump, std::fabs(now[i] - last[i]));
+			last = now;
+		}
+	}
+	std::printf("  光源を画面の 0.4%% 動かしたときの面積の変化: 最大 %.3f\n", jump);
+	CHECK(jump < 0.12f);
+
+	lens::Settings one; // 範囲の外の値でも落ちない
+	one.lens = 99; one.count = 0; one.stop = 0; one.focus = 5; one.even = 3; one.vignette = 1e-3f; one.field = 1e6f;
+	CHECK(lens::solve(one).size() <= 1);
+
+	// 要素から四角形へ。Iris に分けても、同じ場所に同じ大きさと色で並ぶ
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::Rec2020);
+	FrameParams f;
+	f.light[0] = 500; f.light[1] = 300; f.center[0] = 960; f.center[1] = 540;
+	FlareDef d;
+	Element e = make_element(ElementType::LensGhosts);
+	e.params[lens_ghosts::Vignette] = 0;
+	e.params[lens_ghosts::Spread] = 1.3f;
+	e.gradient = { { 0, { 1, 0.8f, 0.6f } }, { 1, { 0.4f, 0.6f, 1 } } };
+	e.position = 0.1f; e.size = 0.7f; e.rotation = 20; e.chroma = 0.4f; e.group = "前のグループ";
+	editor::Document doc;
+	d.elements = { make_element(ElementType::Glow), e, make_element(ElementType::Ring) };
+	doc.reset(d);
+	doc.select(0);
+	CHECK(!doc.split_ghosts());
+	doc.select(1);
+	std::vector<Instance> whole, parts;
+	d.elements = { e };
+	build_instances(d, f, color, 1920, 1080, {}, &whole);
+	CHECK(doc.split_ghosts());
+	const auto& list = doc.flare().elements;
+	CHECK(list.size() == 22 && list.front().type == ElementType::Glow && list.back().type == ElementType::Ring && doc.selection().size() == 20);
+	d.elements.assign(list.begin() + 1, list.end() - 1);
+	for (const Element& it : d.elements) CHECK(it.type == ElementType::Iris && it.group == d.elements[0].group && !it.group.empty() && it.group != e.group);
+	build_instances(d, f, color, 1920, 1080, {}, &parts);
+	CHECK(whole.size() == parts.size() && whole.size() > 10);
+	for (size_t i = 0; i < std::min(whole.size(), parts.size()); i++) {
+		const Instance &a = whole[i], &b = parts[i];
+		for (int k = 0; k < 2; k++) { CHECK_NEAR(a.pos[k], b.pos[k], 0.01); CHECK_NEAR(a.p[k], b.p[k], 0.01); CHECK_NEAR(a.dir[k], b.dir[k], 1e-5); }
+		CHECK_NEAR(a.chroma, b.chroma, 1e-5);
+		for (size_t c = 0; c < 4; c++) for (size_t k = 0; k < 3; k++) CHECK_NEAR(a.color[c][k], b.color[c][k], 1e-3);
+	}
+	FlareDef saved;
+	CHECK(load_flare(save_flare(doc.flare()), &saved).fixed == 0);
+	CHECK(doc.undo() && doc.flare().elements.size() == 3 && doc.flare().elements[1].type == ElementType::LensGhosts);
+	doc.select(1);
+	doc.current_element()->locked = true;
+	CHECK(!doc.split_ghosts());
+
+	// 縁の影の中心は、光軸の上にある。回した要素でも同じ
+	e = make_element(ElementType::LensGhosts);
+	f.light[0] = 100; f.light[1] = 100;
+	d.elements = { e };
+	build_instances(d, f, color, 1920, 1080, {}, &whole);
+	d.elements[0].rotation = 50;
+	build_instances(d, f, color, 1920, 1080, {}, &parts);
+	size_t shaded = 0;
+	for (const auto* instances : { &whole, &parts }) {
+		for (const Instance& s : *instances) {
+			if (!(s.q[2] > 0)) continue;
+			shaded++;
+			const float x = s.q[0] * s.dir[0] - s.q[1] * s.dir[1], y = s.q[0] * s.dir[1] + s.q[1] * s.dir[0];
+			CHECK_NEAR(x * 440 - y * 860, 0, 0.5);
+		}
+	}
+	CHECK(shaded >= 2);
+	// 色を置き換えるときは、コーティングの色を使わない
+	f.colorize = true;
+	build_instances(d, f, color, 1920, 1080, {}, &whole);
+	for (const Instance& s : whole) CHECK_NEAR(s.color[0][0], s.color[0][2], 1e-4);
+	// バリエーションで、レンズの種類は変わらない
+	d.elements[0].params[lens_ghosts::Lens] = 3;
+	for (uint32_t seed = 0; seed < 30; seed++) CHECK(editor::make_variation(d, 1, seed).elements[0].params[lens_ghosts::Lens] == 3);
+}
+
 int main() {
+	test_lens();
 	test_flicker();
 	test_twinkle_layout();
 	test_trigger();

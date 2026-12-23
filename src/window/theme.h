@@ -31,6 +31,7 @@ struct Theme {
 	float category_w = 132;              // プリセットの分類の列
 	float handle = 7;                    // プレビューのつまみの半径
 	float gradient_h = 22;
+	float lens_rows = 5;                 // レンズの断面図の高さ(項目の行の数)
 	float trigger_cell = 12;             // トリガーの範囲を塗る升目
 	float min_panel_w = 220, min_panel_h = 90;
 };

@@ -817,6 +817,24 @@ int main(int argc, char** argv) {
 	key('Z', true);
 	CHECK(written().elements.size() == count);
 
+	// Lens Ghosts: レンズを選ぶ・色を変える・Iris に分ける
+	click(80, 740);
+	pump(300);
+	CHECK(written().elements.size() == count + 1 && written().elements.back().type == flare::ElementType::LensGhosts);
+	click(837, 549); // 「レンズの種類」
+	pump(200);
+	click(800, 594); // 2番目の「広角レンズ」
+	CHECK(written().elements.back().params[flare::lens_ghosts::Lens] == 1);
+	const uint32_t coat = written().elements.back().seed;
+	click(625, 773); // 「色を変える」
+	CHECK(written().elements.back().seed != coat);
+	click(712, 773); // 「Iris に分ける」
+	const flare::FlareDef parts = written();
+	std::printf("  分けたゴースト: %zu 個\n", parts.elements.size() - count);
+	CHECK(parts.elements.size() == count + 20 && parts.elements.back().type == flare::ElementType::Iris && !parts.elements.back().group.empty());
+	for (int i = 0; i < 4; i++) key('Z', true);
+	CHECK(written().elements.size() == count);
+
 	// 再生中は書き込めないので、終わってから書く
 	playing = true;
 	writes = 0;
