@@ -205,6 +205,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_KEYUP:
 	case WM_CHAR:
 		return 0;
+	case WM_RBUTTONUP:
+	case WM_CONTEXTMENU:
+		return 0; // DefWindowProc に渡すと親(本体の窓)へ伝わり、本体のメニューが出る
 	}
 	return DefWindowProcW(hwnd, msg, wp, lp);
 }

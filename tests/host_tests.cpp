@@ -48,7 +48,8 @@ ComPtr<ID3D11Device> dev;
 ComPtr<ID3D11DeviceContext> ctx;
 ComPtr<ID3D11Texture2D> image;
 std::vector<FILTER_PLUGIN_TABLE*> filters;
-HWND client = nullptr;
+HWND client = nullptr, frame_window = nullptr;
+int host_menus = 0; // 本体の右クリックメニューが出る回数
 int errors = 0;
 int anchors = 0;
 void (*drop_handler)(EDIT_SECTION*, LPCWSTR) = nullptr;
@@ -138,7 +139,21 @@ void fill_host() {
 	handle.get_direct3d_device = []() { return static_cast<ID3D11Device3*>(static_cast<ID3D11Device*>(dev.Get())); }; // 使うのは ID3D11Device の関数だけ(古い Wine には Device3 が無い)
 	host.set_plugin_information = [](LPCWSTR) {};
 	host.register_filter_plugin = [](FILTER_PLUGIN_TABLE* t) { filters.push_back(t); };
-	host.register_window_client = [](LPCWSTR, HWND h) { client = h; };
+	// 本体と同じように、プラグインの窓を本体の窓の子にする
+	host.register_window_client = [](LPCWSTR, HWND h) {
+		WNDCLASSW wc = {};
+		wc.lpszClassName = L"FakeHostWindow";
+		wc.hInstance = GetModuleHandleW(nullptr);
+		wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+			if (msg == WM_CONTEXTMENU) { host_menus++; return 0; }
+			return DefWindowProcW(hwnd, msg, wp, lp);
+		};
+		RegisterClassW(&wc);
+		frame_window = CreateWindowExW(0, wc.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 1000, 800, nullptr, nullptr, wc.hInstance, nullptr);
+		client = h;
+		SetWindowLongPtrW(h, GWL_STYLE, (GetWindowLongPtrW(h, GWL_STYLE) & ~static_cast<LONG_PTR>(WS_POPUP)) | WS_CHILD);
+		SetParent(h, frame_window);
+	};
 	host.create_edit_handle = []() { return &handle; };
 	host.register_layer_menu = [](LPCWSTR, void (*f)(EDIT_SECTION*)) { menu_handler = f; };
 	host.register_file_drop_handler = [](LPCWSTR, LPCWSTR, void (*f)(EDIT_SECTION*, LPCWSTR)) { drop_handler = f; };
@@ -716,9 +731,10 @@ int main(int argc, char** argv) {
 
 	// 窓: 開いて、描けること
 	const int width = 1000, height = 800;
-	ShowWindow(client, SW_SHOW);
+	ShowWindow(frame_window, SW_SHOW);
 	SetWindowPos(client, HWND_TOP, 0, 0, width, height, 0);
-	SetForegroundWindow(client);
+	ShowWindow(client, SW_SHOW);
+	SetForegroundWindow(frame_window);
 	pump(1500);
 	CHECK(errors == 0);
 
@@ -937,6 +953,18 @@ int main(int argc, char** argv) {
 	writes = 0;
 	key('D', true);
 	CHECK(writes == 0);
+
+	// 右クリックは窓の中だけで使い、本体のメニューを出さない
+	host_menus = 0;
+	for (const POINT& p : { POINT{ 160, 280 }, POINT{ 800, 146 }, POINT{ 700, 600 }, POINT{ 300, 700 }, POINT{ 500, 47 } }) {
+		mouse(p.x, p.y, MOUSEEVENTF_RIGHTDOWN);
+		mouse(p.x, p.y, MOUSEEVENTF_RIGHTUP);
+		pump(150);
+		key(VK_ESCAPE);
+	}
+	key(VK_APPS); // キーボードのメニューのキー
+	std::printf("  本体のメニュー: %d回\n", host_menus);
+	CHECK(host_menus == 0);
 
 	// 小さくしても描ける
 	SetWindowPos(client, nullptr, 0, 0, 60, 40, SWP_NOZORDER | SWP_NOMOVE);
