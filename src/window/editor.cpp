@@ -292,6 +292,7 @@ View Editor::make_view(const FlareDef& flare) {
 		v.settings.time += play_time_;
 		if (v.settings.evolution_speed == 0) v.settings.evolution_speed = 30; // 止めてあるフレアも、動きを確かめられるようにする
 	}
+	v.settings = host::reacted(std::move(v.settings));
 	v.scene_w = focus_.scene_w;
 	v.scene_h = focus_.scene_h;
 	if (background_ != Background::Black && picture_.width > 0) {
@@ -1152,6 +1153,8 @@ void Editor::global_properties() {
 	if (linked_) {
 		occlusion_properties();
 		flicker_properties();
+		rhythm_properties();
+		sound_properties();
 	}
 	const Global base;
 	const RowLinks links{ &def.global.links, &def, "" };
@@ -1380,6 +1383,112 @@ void Editor::flicker_properties() {
 	tooltip("Glint・Multi-Glint・Spike Ball・Sparkle・Shimmer・Hoop の筋や粒を、1つずつゆらす");
 	if (s.twinkle > 0) item_track("きらめきの速さ", item::kTwinkleSpeed, &s.twinkle_speed, 0, 60, "%.2f 回/秒", "止める");
 	if (!playing_) item_note("動きは、プレビューの上の ▶ で確かめられます");
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+// 強さが最大のときに、何をどれだけ変えるか
+void Editor::response_rows(Response* to, const wchar_t* brightness, const wchar_t* scale, const wchar_t* const (&knobs)[4]) {
+	const auto row = [&](const char* label, const wchar_t* name, float* value, double max, const char* help) {
+		double v = *value * 100.0;
+		if (item_track(label, name, &v, -100, max, "%+.0f%%", "変えない")) *value = static_cast<float>(v / 100);
+		tooltip(help);
+	};
+	row("明るさ", brightness, &to->brightness, 1000, "強さが最大のときに足す明るさ。100% で2倍、-100% で消える");
+	row("大きさ", scale, &to->scale, 1000, "強さが最大のときに足す大きさ。100% で2倍");
+	const FlareDef& def = doc_.flare();
+	bool any = false;
+	for (int i = 0; i < kKnobs; i++) {
+		const auto k = static_cast<size_t>(i);
+		if (!knob_used(def, i) && to->knobs[k] == 0) continue;
+		any = true;
+		row(knob_label(def, i).c_str(), knobs[i], &to->knobs[k], 100, "強さが最大のときに、つまみを動かす量。100% で、つまみを 100 にしたのと同じ");
+	}
+	if (!any) item_note("要素ごとの値を動かすには、先にその項目をつまみにつなぎます");
+}
+
+void Editor::rhythm_properties() {
+	namespace item = host::item;
+	host::RhythmOptions& o = focus_.settings.rhythm;
+	RhythmParams& r = o.params;
+	if (!plain_header("リズム(BPM に合わせる)", r.kind != RhythmKind::None)) return;
+	ImGui::PushID("rhythm");
+	r.kind = static_cast<RhythmKind>(item_select("動き", item::kRhythm, item::kRhythmList, static_cast<int>(r.kind)));
+	if (r.kind != RhythmKind::None) {
+		r.step = static_cast<RhythmStep>(item_select("間隔", item::kRhythmStep, item::kRhythmStepList, static_cast<int>(r.step)));
+		item_track("BPM", item::kRhythmBpm, &o.bpm, 0, 999, "%.2f", "グリッドに合わせる");
+		tooltip("0 なら、タイムラインのグリッド(BPM)に合わせる。数字を入れると、このオブジェクトの先頭を1拍目にする");
+		double shift = r.shift * 100.0;
+		if (item_track("ずれ", item::kRhythmShift, &shift, -100, 100, "%+.1f%%", "なし")) r.shift = static_cast<float>(shift / 100);
+		tooltip("間隔に対する割合。プラスで遅らせる");
+		if (r.kind != RhythmKind::Wave) item_percent("光る長さ", item::kRhythmTail, &r.tail);
+		item_percent("1拍目のほかを弱める", item::kRhythmAccent, &r.accent, 1, "なし");
+		item_check("光源を順番に光らせる", item::kRhythmChain, &r.chain);
+		tooltip("光源が2つ以上あるときに、1つずつ順番に光らせる。番の来ていない光源は暗くなる");
+		response_rows(&o.to, item::kRhythmBrightness, item::kRhythmScale, item::kRhythmKnob);
+		if (o.bpm <= 0) {
+			const TempoSection* now = o.sections.empty() ? nullptr : &o.sections.front();
+			for (const TempoSection& t : o.sections) if (t.start <= focus_.settings.scene_start + focus_.settings.time) now = &t;
+			char text[96] = "グリッド(BPM)を読めないので、120 BPM で動かします";
+			if (now) std::snprintf(text, sizeof(text), "いまのグリッド: %.2f BPM、%d拍子", now->tempo, now->beat);
+			item_note(text);
+		}
+		if (!playing_) item_note("動きは、プレビューの上の ▶ で確かめられます");
+	}
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+void Editor::sound_properties() {
+	namespace item = host::item;
+	using host::SoundFrom;
+	host::SoundOptions& o = focus_.settings.sound;
+	if (!plain_header("音に反応", o.from != SoundFrom::None)) return;
+	ImGui::PushID("sound");
+	o.from = static_cast<SoundFrom>(item_select("聞く音", item::kSound, item::kSoundList, static_cast<int>(o.from)));
+	if (o.from != SoundFrom::None) {
+		if (o.from == SoundFrom::Timeline) {
+			item_layer("レイヤー", item::kSoundLayer, &o.layer, "自動(鳴っている長い音声)");
+		} else {
+			item_label("ファイル");
+			const size_t cut = o.file.find_last_of("\\/");
+			const std::string name = o.file.empty() ? "選ぶ…" : cut == std::string::npos ? o.file : o.file.substr(cut + 1);
+			if (ImGui::Button((name + "##file").c_str(), { -1, 0 })) defer([this] {
+				const std::wstring path = ask_open(hwnd_, L"音声・動画\0*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.mp4;*.mov;*.avi;*.mkv\0すべてのファイル\0*.*\0");
+				if (!path.empty()) host::write_focus_item(item::kSoundFile, wide_to_utf8(path.c_str()), "");
+			});
+			tooltip(o.file.empty() ? "このオブジェクトの先頭から鳴るものとして調べる" : o.file.c_str());
+		}
+		SoundParams& p = o.params;
+		p.band = static_cast<SoundBand>(item_select("音域", item::kSoundBand, item::kSoundBandList, static_cast<int>(p.band)));
+		// 今の音の大きさ。明るい部分が、反応する範囲
+		host::FlareSettings now = focus_.settings;
+		if (playing_) now.time += play_time_;
+		const host::SoundMeter m = host::measure_sound(now);
+		item_label("いまの音");
+		const ImVec2 at = ImGui::GetCursorScreenPos(), size(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight());
+		const auto x = [&](float db) { return at.x + size.x * std::clamp((db + 60) / 60, 0.0f, 1.0f); };
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		dl->AddRectFilled(at, { at.x + size.x, at.y + size.y }, ImGui::GetColorU32(ImGuiCol_FrameBg), g_theme.rounding);
+		dl->AddRectFilled({ x(p.low), at.y }, { std::max(x(p.high), x(p.low) + 1), at.y + size.y }, color32(g_theme.accent, 0.18f));
+		if (m.db > -60) dl->AddRectFilled({ at.x, at.y + size.y * 0.3f }, { x(m.db), at.y + size.y * 0.7f }, color32(g_theme.accent, 0.35f + 0.65f * m.level), g_theme.rounding * 0.5f);
+		char text[64];
+		if (m.db <= Loudness::kSilence) std::snprintf(text, sizeof(text), "無音");
+		else std::snprintf(text, sizeof(text), "%.0f dB / 反応 %.0f%%", m.db, m.level * 100);
+		dl->AddText({ at.x + (size.x - ImGui::CalcTextSize(text).x) * 0.5f, at.y + ImGui::GetStyle().FramePadding.y }, color32(g_theme.text), text);
+		ImGui::Dummy(size);
+		tooltip("左端が -60 dB、右端が 0 dB。色の付いた所が、反応する範囲");
+		double low = p.low, high = p.high, release = p.release;
+		if (item_track("反応の始まり", item::kSoundLow, &low, -80, 0, "%.1f dB")) p.low = static_cast<float>(low);
+		if (item_track("反応の最大", item::kSoundHigh, &high, -80, 0, "%.1f dB")) p.high = static_cast<float>(high);
+		if (ImGui::Button("反応の範囲を自動で決める", { -1, 0 })) defer([] { host::fit_focus_sound(); });
+		tooltip("フレアの長さの間に鳴る音を調べて、上の2つを決める");
+		if (item_track("余韻", item::kSoundRelease, &release, 0, kMaxRelease, "%.2f 秒", "なし")) p.release = static_cast<float>(release);
+		item_track("ずれ", item::kSoundShift, &p.shift, -3600, 3600, "%+.2f 秒", "なし");
+		tooltip("プラスで、先の音に反応する");
+		response_rows(&o.to, item::kSoundBrightness, item::kSoundScale, item::kSoundKnob);
+		if (o.clips.empty()) item_note(o.from == SoundFrom::File ? "ファイルを選んでください" : "このフレームの近くに、音声ファイルのオブジェクトがありません");
+	}
 	ImGui::PopID();
 	ImGui::Spacing();
 }

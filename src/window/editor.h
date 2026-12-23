@@ -87,6 +87,9 @@ private:
 	void source_properties();
 	void occlusion_properties();
 	void flicker_properties();
+	void rhythm_properties();
+	void sound_properties();
+	void response_rows(Response* to, const wchar_t* brightness, const wchar_t* scale, const wchar_t* const (&knobs)[4]);
 	void trigger_overlay(const Element& e, ImVec2 a, ImVec2 b, ImVec2 light, ImVec2 center, float unit);
 	// オブジェクトの設定項目の1行。変えたら、画面を描き終わってから本体に書く
 	void item_label(const char* label);

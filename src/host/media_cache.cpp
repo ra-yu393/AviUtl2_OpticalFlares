@@ -94,10 +94,26 @@ private:
 };
 CacheSource g_source;
 
+class CacheSound : public SoundReader {
+public:
+	bool info(const std::string& file, int track, Info* out) override {
+		AUDIO_INFO a = {};
+		if (!g_handle || !g_handle->get_audio_file_info || !g_handle->get_audio_file_info(utf8_to_wide(file.c_str()).c_str(), &a, sizeof(a))) return false;
+		if (track < 0 || track >= std::max(a.track_num, 1)) return false;
+		*out = { a.rate, a.sample_num };
+		return true;
+	}
+	int read(const std::string& file, int track, int64_t start, int count, float* left, float* right) override {
+		return g_handle && g_handle->get_audio_file_data ? g_handle->get_audio_file_data(utf8_to_wide(file.c_str()).c_str(), track, start, count, left, right) : 0;
+	}
+};
+CacheSound g_sound;
+
 } // namespace
 
 void set_cache_handle(CACHE_HANDLE* handle) { g_handle = handle; }
 MediaSource* media_source() { return &g_source; }
+SoundReader* sound_reader() { return &g_sound; }
 void remember_object_picture(const std::string& file, const MediaFrame& frame) {
 	g_source.remember(file, frame);
 	notify_drawn();

@@ -146,6 +146,45 @@ ApplyResult apply_to_focus(const std::string& json, int64_t object) {
 //---------------------------------------------------------------------
 // 選択中のフレアの値(プレビュー用)
 //---------------------------------------------------------------------
+namespace {
+int pick(const std::string& v, const FILTER_ITEM_SELECT::ITEM* list, int def) {
+	for (const auto* i = list; i->name; i++) if (v == wide_to_utf8(i->name) || v == std::to_string(i->value)) return i->value;
+	return def;
+}
+} // namespace
+
+void read_reaction(FlareSettings* s, const std::function<void(const wchar_t*, double*)>& track, const std::function<std::string(const wchar_t*)>& text) {
+	const auto value = [&](const wchar_t* name, double def) {
+		double v = def;
+		track(name, &v);
+		return v;
+	};
+	const auto ratio = [&](const wchar_t* name, double def) { return static_cast<float>(value(name, def) / 100); };
+	const auto response = [&](const wchar_t* brightness, const wchar_t* scale, const wchar_t* const (&knobs)[4]) {
+		Response to{ ratio(brightness, 100), ratio(scale, 0), {} };
+		for (size_t i = 0; i < to.knobs.size(); i++) to.knobs[i] = ratio(knobs[i], 0);
+		return to;
+	};
+	s->rhythm.params.kind = static_cast<RhythmKind>(pick(text(item::kRhythm), item::kRhythmList, 0));
+	s->rhythm.params.step = static_cast<RhythmStep>(pick(text(item::kRhythmStep), item::kRhythmStepList, 4));
+	s->rhythm.params.shift = ratio(item::kRhythmShift, 0);
+	s->rhythm.params.tail = ratio(item::kRhythmTail, 50);
+	s->rhythm.params.accent = ratio(item::kRhythmAccent, 0);
+	s->rhythm.params.chain = text(item::kRhythmChain) == "1";
+	s->rhythm.bpm = value(item::kRhythmBpm, 0);
+	s->rhythm.to = response(item::kRhythmBrightness, item::kRhythmScale, item::kRhythmKnob);
+	SoundOptions& a = s->sound;
+	a.from = static_cast<SoundFrom>(pick(text(item::kSound), item::kSoundList, 0));
+	a.layer = static_cast<int>(value(item::kSoundLayer, 0));
+	a.file = text(item::kSoundFile);
+	a.params.band = static_cast<SoundBand>(pick(text(item::kSoundBand), item::kSoundBandList, 0));
+	a.params.low = static_cast<float>(value(item::kSoundLow, -30));
+	a.params.high = static_cast<float>(value(item::kSoundHigh, -6));
+	a.params.release = static_cast<float>(value(item::kSoundRelease, 0.15));
+	a.params.shift = value(item::kSoundShift, 0);
+	a.to = response(item::kSoundBrightness, item::kSoundScale, item::kSoundKnob);
+}
+
 bool read_focus_values(FocusValues* out) {
 	*out = FocusValues{};
 	EDIT_INFO info = {};
@@ -173,11 +212,7 @@ bool read_focus_values(FocusValues* out) {
 			return std::string(v ? v : "");
 		};
 		// リスト選択の値は、選択肢の名前か番号のどちらでも読めるようにする
-		auto select = [&](const wchar_t* name, const FILTER_ITEM_SELECT::ITEM* list, int def) {
-			const std::string v = text(name);
-			for (const auto* i = list; i->name; i++) if (v == wide_to_utf8(i->name) || v == std::to_string(i->value)) return i->value;
-			return def;
-		};
+		auto select = [&](const wchar_t* name, const FILTER_ITEM_SELECT::ITEM* list, int def) { return pick(text(name), list, def); };
 		FlareSettings& s = c.out->settings;
 		track(item::kLightX, &s.light_x);
 		track(item::kLightY, &s.light_y);
@@ -194,6 +229,11 @@ bool read_focus_values(FocusValues* out) {
 			s.knobs[i] = static_cast<float>(knob / 100);
 		}
 		s.time = (f - lf.start) / c.fps;
+		s.scene_start = lf.start / c.fps;
+		s.frame_time = 1 / c.fps;
+		// リズムと音。プレビューの ▶ で先まで動かすので、少し先の音声も探しておく
+		read_reaction(&s, track, text);
+		find_tempo_and_sound(edit, &s, s.scene_start + s.time, 60);
 		const std::string color = text(item::kColor);
 		if (color.size() >= 6) {
 			const unsigned long code = std::strtoul(color.substr(0, 6).c_str(), nullptr, 16);
@@ -307,6 +347,16 @@ bool write_focus_point(int point, double x, double y, const double* z) {
 		p.done = edit->set_object_item_value(obj, eff, p.name_x, bx) && edit->set_object_item_value(obj, eff, p.name_y, by) && (!p.z || edit->set_object_item_value(obj, eff, p.name_z, bz));
 	});
 	return ok && p.done;
+}
+
+bool fit_focus_sound() {
+	bool done = false;
+	const bool ok = g_edit->call_edit_section_param(&done, [](void* param, EDIT_SECTION* edit) {
+		OBJECT_HANDLE obj = edit->get_focus_object();
+		if (const wchar_t* eff = our_effect(edit, obj)) *static_cast<bool*>(param) = fit_sound_items(edit, obj, eff);
+	});
+	if (!ok) FWARN(L"%ls", kBusy);
+	return ok && done;
 }
 
 bool write_focus_item(const wchar_t* name, const std::string& value, const std::string& fallback) {
