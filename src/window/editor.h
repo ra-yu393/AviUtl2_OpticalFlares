@@ -12,6 +12,7 @@
 
 #include "browser.h"
 #include "graphics.h"
+#include "load_panel.h"
 #include "widgets.h"
 #include "../editor/document.h"
 #include "../host/host.h"
@@ -28,8 +29,8 @@ public:
 	void draw(float width, float height);
 	// 描画が終わったあとに呼ぶ。ダイアログを開く・タイムラインへ書くなど、描画の途中でできないこと
 	void run_deferred();
-	// しばらく描き続ける必要があるか(再生中・見本の画像を作っている途中)
-	bool animating() const { return playing_ || thumbs_.pending() || browser_.animating(); }
+	// しばらく描き続ける必要があるか(再生中・見本の画像を作っている途中・重さを測っている途中)
+	bool animating() const { return playing_ || thumbs_.pending() || browser_.animating() || load_.running(); }
 
 	// 選択中のオブジェクトの値を読み直す。frame_changed は再生位置・選択・シーンが変わったとき
 	// 操作の途中なら何もせず false(あとでもう一度呼ぶ)
@@ -104,6 +105,7 @@ private:
 	Thumbnails thumbs_;
 	Popout popout_;
 	Browser browser_;
+	LoadPanel load_;
 
 	editor::Document doc_;
 	uint64_t seen_revision_ = 0;

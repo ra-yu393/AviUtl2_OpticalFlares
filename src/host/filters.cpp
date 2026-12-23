@@ -180,6 +180,7 @@ struct FlareItems {
 	FILTER_ITEM_TRACK bloom{ item::kBloom, 15.0, 0.0, 200.0, 0.1, L"なし" };
 	FILTER_ITEM_TRACK bloom_radius{ item::kBloomRadius, 60.0, 0.0, 100.0, 0.1 };
 	FILTER_ITEM_CHECK dither{ item::kDither, true };
+	FILTER_ITEM_SELECT quality{ item::kQuality, 0, item::kQualityList };
 	FILTER_ITEM_BUTTON reset_finish{ L"仕上げ::初期値に戻す", on_reset<GroupFinish> };
 
 	FILTER_ITEM_GROUP group_space{ kGroups[GroupSpace], false };
@@ -275,7 +276,7 @@ struct FlareItems {
 		&group_occlusion, &occlusion, &occlusion_layer, &occlusion_radius, &occlusion_threshold, &occlusion_soft, &occlusion_strength, &occlusion_shrink, &occlusion_depth, &reset_occlusion,
 		&group_flicker, &flicker, &flicker_speed, &flicker_amount, &flicker_irregular, &flicker_size, &flicker_each, &flicker_seed, &twinkle, &twinkle_speed, &reset_flicker,
 		&group_camera, &depth_size, &depth_brightness, &depth_reference, &facing, &spread, &pinned, &reset_camera,
-		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &reset_finish,
+		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &quality, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
 		&group_flare, &data, &reset_flare,
 		&group_diag, &log_enable, &log_camera, &gpu_time, &dump, &reset_diag,
@@ -566,6 +567,12 @@ void set_anchors(ANCHOR_HANDLE* a, const FlareSettings& s, const LightSnapshot& 
 	}
 }
 
+// 「編集中だけ軽く」は、ファイルに出力するときだけ標準で描く
+Quality quality_of(int choice) {
+	if (choice == 1 && g_edit && g_edit->get_edit_state && g_edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE) return Quality::Standard;
+	return choice == 0 ? Quality::Standard : Quality::Light;
+}
+
 FlareSettings settings_from(const FlareItems& it) {
 	FlareSettings s;
 	s.light_x = it.light_x.value;
@@ -585,6 +592,7 @@ FlareSettings settings_from(const FlareItems& it) {
 	s.finish.bloom = static_cast<float>(it.bloom.value / 100.0);
 	s.finish.bloom_radius = static_cast<float>(it.bloom_radius.value / 100.0);
 	s.finish.dither = it.dither.value;
+	s.finish.quality = quality_of(it.quality.value);
 	s.finish.input_space = static_cast<InputSpace>(it.input_space.value);
 	s.finish.work_space = static_cast<WorkSpace>(it.work_space.value);
 
@@ -716,7 +724,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 			FINFO(L"%ls 合成の方式: %ls", label, path);
 		}
 		if (diag && it.log_camera.value) update_camera_info(video, info);
-		if (measure && ++info.frames % 60 == 0) FINFO(L"GPU時間(平均): %.3f ms (%dx%d 四角形 %zu個)", g_last_gpu_ms.load(), w, h, instances);
+		if (measure && ++info.frames % 60 == 0) FINFO(L"GPU時間(平均): %.3f ms (%dx%d 品質 %ls 四角形 %zu個)", g_last_gpu_ms.load(), w, h, settings.finish.quality == Quality::Light ? L"軽い" : L"標準", instances);
 	}
 	if (needs_snapshot(settings)) remember_lights(video, lights);
 	if (video->anchor) set_anchors<Items>(video->anchor, settings, lights, plane);

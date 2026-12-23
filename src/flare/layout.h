@@ -41,7 +41,7 @@ void media_timing(const Element& e, double* start, double* speed);
 struct Instance {
 	float pos[2], dir[2];      // 中心、向き(cos, sin)
 	float lmin[2], lmax[2];    // 四角形の範囲(要素の座標、ピクセル)
-	float type, chroma, media, screen;    // media は画像の番号(CPU で使う。無ければ -1)
+	float type, chroma, media, screen;    // media は画像の番号(CPU で使う)。画像でなければ負で、-n なら1ピクセルを n x n か所で求める
 	float arc, arc_feather, arc_rotation; // 円の範囲の半分(ラジアン、負なら全周)、ぼかし、向き
 	float spectrum;
 	float p[12];               // 形ごとの値
@@ -54,13 +54,13 @@ inline constexpr size_t kMaxInstances = 8192;
 // 描く形(Instance::type)
 enum class Shape : int { Glow = 0, Ray, Ring, Iris, Bar, Hoop, Shimmer, Caustic, LensTexture, Image, LensImage };
 // 形の種類ごとにピクセルシェーダーを分ける(重い模様の計算を、軽い形に混ぜない)
-enum class Family : int { Simple = 0, Pattern, Image, Count };
+enum class Family : int { Simple = 0, Pattern, Image, Dirt, DirtBaked, Count };
 inline Family family_of(float type) {
 	const int t = static_cast<int>(type);
-	return t >= static_cast<int>(Shape::Image) ? Family::Image : t >= static_cast<int>(Shape::Hoop) ? Family::Pattern : Family::Simple;
+	return t >= static_cast<int>(Shape::Image) ? Family::Image : t == static_cast<int>(Shape::LensTexture) ? Family::Dirt : t >= static_cast<int>(Shape::Hoop) ? Family::Pattern : Family::Simple;
 }
 
-// 要素の一覧を四角形の一覧にする。画面にかからないものは省く
-void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out);
+// 要素の一覧を四角形の一覧にする。画面にかからないものは省く。margin は画面の外に、上下左右へ足して描く幅
+void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out, float margin_x = 0, float margin_y = 0);
 
 } // namespace flare

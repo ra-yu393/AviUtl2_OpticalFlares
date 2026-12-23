@@ -11,6 +11,7 @@ namespace {
 
 constexpr float kPi = 3.14159265358979f;
 constexpr float kGaussExtent = 2.5f; // shaders.h の GAUSS_EXTENT と同じ。ガウスはここで 0 になる
+constexpr float kMinDisc = 3.0f;    // 円い模様(Hoop・Shimmer・Caustic)の半径の下限(ピクセル)
 constexpr float kMinSigma = 0.75f;   // これより細い線は、太さをここで止めて、その分だけ暗くする(ちらつき防止)
 
 // 0→1 の虹色。平均の明るさがほぼ 1 になる。shaders.h の rainbow と同じ
@@ -40,6 +41,7 @@ struct Builder {
 	const ColorSetup& color;
 	float width, height;
 	std::vector<Instance>* out;
+	float margin_x, margin_y; // 画面の外に足して描く幅
 
 	Vec3 tint_linear{};
 
@@ -123,19 +125,28 @@ struct Builder {
 		return s;
 	}
 
-	void push(Instance s, float gain = 1.0f) const {
+	// fine は、形のいちばん細かい所の大きさ(ピクセル)
+	void push(Instance s, float gain = 1.0f, float fine = 1000.0f) const {
 		if (out->size() >= kMaxInstances) return;
 		// 色収差で外へ広がる分だけ四角形を広げる
 		for (int k = 0; k < 2; k++) {
 			s.lmin[k] *= 1.0f + s.chroma;
 			s.lmax[k] *= 1.0f + s.chroma;
 		}
+		// ピクセルと同じくらい細かい形は、1ピクセルの中を何か所かで求めてちらつきを防ぐ(shaders.h の ps_element)
+		if (s.media < 0 && family_of(s.type) <= Family::Pattern && fine < 6.0f) {
+			s.media = fine < 2.0f ? -4.0f : -2.0f;
+			for (int k = 0; k < 2; k++) {
+				s.lmin[k] -= 1.0f;
+				s.lmax[k] += 1.0f;
+			}
+		}
 		// 画面にかからないものは描かない
 		const float cx = (s.lmin[0] + s.lmax[0]) * 0.5f, cy = (s.lmin[1] + s.lmax[1]) * 0.5f;
 		const float hx = (s.lmax[0] - s.lmin[0]) * 0.5f, hy = (s.lmax[1] - s.lmin[1]) * 0.5f;
 		const float x = s.pos[0] + cx * s.dir[0] - cy * s.dir[1], y = s.pos[1] + cx * s.dir[1] + cy * s.dir[0];
 		const float bx = std::fabs(hx * s.dir[0]) + std::fabs(hy * s.dir[1]), by = std::fabs(hx * s.dir[1]) + std::fabs(hy * s.dir[0]);
-		if (!(hx > 0) || !(hy > 0) || x + bx < 0 || y + by < 0 || x - bx > width || y - by > height) return;
+		if (!(hx > 0) || !(hy > 0) || x + bx < -margin_x || y + by < -margin_y || x - bx > width + margin_x || y - by > height + margin_y) return;
 		for (auto& c : s.color)
 			for (int k = 0; k < 3; k++) c[k] *= gain;
 		out->push_back(s);
@@ -144,6 +155,10 @@ struct Builder {
 	// 光の線1本。two_sided なら中心から両側へ伸びる
 	void ray(Instance s, float dx, float dy, float length, float sigma, float taper, float falloff, bool two_sided, float gain) const {
 		if (!(length > 0.01f) || !(gain > 0)) return;
+		if (length < 1.0f) { // 1ピクセルより短い線は、その分だけ暗くする
+			gain *= length;
+			length = 1.0f;
+		}
 		const float half = kGaussExtent * std::max(sigma, kMinSigma);
 		s.arc = -1;
 		s.dir[0] = dx;
@@ -158,7 +173,7 @@ struct Builder {
 		s.p[3] = falloff;
 		s.p[4] = two_sided ? 1.0f : 0.0f;
 		s.p[5] = kMinSigma;
-		push(s, gain);
+		push(s, gain, length / (1.0f + falloff));
 	}
 
 	// 円の範囲(arc)での明るさ。1本ずつ描く要素では、シェーダーの代わりにここで掛ける
@@ -203,7 +218,7 @@ struct Builder {
 		s.p[9] = std::max(p[iris::OutlineWidth], fine);
 		s.p[10] = p[iris::Texture];
 		s.p[11] = random01(e.seed, index, 50) * 97.0f;
-		push(s, gain);
+		push(s, gain, px * 0.5f);
 	}
 
 	void picture(const Element& e, Instance s, int m, float hx, float hy, float gain) const {
@@ -228,7 +243,7 @@ struct Builder {
 		const auto& p = e.params;
 		s.arc = -1;
 		s.chroma = 0;
-		s.lmax[0] = width * 0.5f; s.lmax[1] = height * 0.5f;
+		s.lmax[0] = width * 0.5f + margin_x; s.lmax[1] = height * 0.5f + margin_y;
 		s.lmin[0] = -s.lmax[0]; s.lmin[1] = -s.lmax[1];
 		s.p[0] = x - width * 0.5f; s.p[1] = y - height * 0.5f;
 		s.p[2] = std::max(p[lens_texture::Reach] * e.size * boost.size * unit, 1.0f); // size は光の届く範囲に効く
@@ -290,7 +305,11 @@ struct Builder {
 		const auto disc = [&](Shape shape, float ext) {
 			Instance s = base(e, x, y, shape, whole);
 			s.dir[0] = ca; s.dir[1] = sa;
-			s.p[0] = half * ax; s.p[1] = half * ay;
+			// 数ピクセルより小さくなったら、大きさを止めて、その分だけ暗くする
+			const float r = half * std::min(ax, ay), grow = std::max(kMinDisc / std::max(r, 1e-3f), 1.0f);
+			for (auto& c : s.color)
+				for (int k = 0; k < 3; k++) c[k] /= grow * grow;
+			s.p[0] = half * ax * grow; s.p[1] = half * ay * grow;
 			s.lmax[0] = s.p[0] * ext; s.lmax[1] = s.p[1] * ext;
 			s.lmin[0] = -s.lmax[0]; s.lmin[1] = -s.lmax[1];
 			return s;
@@ -305,9 +324,10 @@ struct Builder {
 			s.lmax[0] = hx; s.lmax[1] = hy;
 			s.lmin[0] = -hx; s.lmin[1] = -hy;
 			s.p[0] = hx; s.p[1] = hy;
-			s.p[2] = std::max(p[glow::Core], 0.7f / std::max(std::min(hx, hy), 0.7f));
+			const float r = std::min(hx, hy), core = std::max(p[glow::Core], 0.7f / std::max(r, 0.7f));
+			s.p[2] = core;
 			s.p[3] = p[glow::Falloff];
-			push(s);
+			push(s, 1.0f, r < 32.0f ? core * r : 1000.0f);
 			break;
 		}
 		case ElementType::Ring: {
@@ -322,7 +342,7 @@ struct Builder {
 			s.lmin[0] = -hx * ext; s.lmin[1] = -hy * ext;
 			s.p[0] = hx; s.p[1] = hy;
 			s.p[2] = flat; s.p[3] = in; s.p[4] = sout;
-			push(s);
+			push(s, 1.0f, std::min(hx, hy) * std::min(0.5f, 3.0f * std::min(in, sout)));
 			break;
 		}
 		case ElementType::Glint: {
@@ -381,8 +401,8 @@ struct Builder {
 			twinkle(e, &s);
 			s.p[8] = evo;
 			s.p[9] = random(0, 50) * 97.0f;
-			s.p[10] = std::max(half * std::min(ax, ay), 1.0f);
-			push(s);
+			s.p[10] = std::max(std::min(s.p[0], s.p[1]), 1.0f);
+			push(s, 1.0f, s.p[10] * 0.125f);
 			break;
 		}
 		case ElementType::Iris:
@@ -481,8 +501,8 @@ struct Builder {
 			twinkle(e, &s);
 			s.p[8] = evo;
 			s.p[9] = random(0, 50) * 97.0f;
-			s.p[10] = std::max(half * std::min(ax, ay), 1.0f);
-			push(s);
+			s.p[10] = std::max(std::min(s.p[0], s.p[1]), 1.0f);
+			push(s, 1.0f, s.p[10] * 0.125f);
 			break;
 		}
 		case ElementType::SpikeBall: {
@@ -503,13 +523,13 @@ struct Builder {
 			Instance s = disc(Shape::Caustic, 1.1f);
 			s.p[2] = p[caustic::Curve];
 			s.p[3] = p[caustic::Focus];
-			s.p[4] = std::max(0.12f * (1.0f - p[caustic::Sharpness]) * (1.0f - p[caustic::Sharpness]), std::max(1.0f / std::max(half * std::min(ax, ay), 1.0f), s.chroma * kChromaStep));
+			s.p[4] = std::max(0.12f * (1.0f - p[caustic::Sharpness]) * (1.0f - p[caustic::Sharpness]), std::max(1.0f / std::max(std::min(s.p[0], s.p[1]), 1.0f), s.chroma * kChromaStep));
 			s.p[5] = p[caustic::Spread];
 			s.p[6] = p[caustic::Detail];
 			s.p[8] = evo;
 			s.p[9] = random(0, 50) * 97.0f;
-			s.p[10] = std::max(half * std::min(ax, ay), 1.0f);
-			push(s);
+			s.p[10] = std::max(std::min(s.p[0], s.p[1]), 1.0f);
+			push(s, 1.0f, s.p[10] * 0.125f);
 			break;
 		}
 		case ElementType::Stripe: {
@@ -527,7 +547,7 @@ struct Builder {
 				s.lmin[0] = -s.lmax[0]; s.lmin[1] = -s.lmax[1];
 				s.p[2] = std::max(p[stripe::SoftEnd], 1.0f / std::max(s.p[0], 1.0f));
 				s.p[3] = std::max(p[stripe::SoftSide], 1.0f / drawn);
-				push(s, hy / drawn * (1.0f - p[stripe::BrightRandom] * animated(e, n, 2)));
+				push(s, hy / drawn * (1.0f - p[stripe::BrightRandom] * animated(e, n, 2)), drawn < 3.0f ? 3.0f : 1000.0f);
 			}
 			break;
 		}
@@ -565,12 +585,12 @@ int find_media(const std::vector<MediaInfo>& media, const Element& e) {
 	return -1;
 }
 
-void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out) {
+void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out, float margin_x, float margin_y) {
 	out->clear();
 	if (!(frame.brightness > 0) || !(frame.scale > 0) || !(frame.unit > 0)) return;
 	const bool solo = std::any_of(def.elements.begin(), def.elements.end(), [](const Element& e) { return e.visible && e.solo; });
 	const auto draw = [&](const FrameParams& f) {
-		Builder b{ f, def.global, media, color, static_cast<float>(width), static_cast<float>(height), out };
+		Builder b{ f, def.global, media, color, static_cast<float>(width), static_cast<float>(height), out, margin_x, margin_y };
 		b.tint_linear = b.work(f.tint);
 		for (const Element& e : def.elements) {
 			if (!e.visible || (solo && !e.solo) || !(e.brightness > 0)) continue;

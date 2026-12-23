@@ -7,7 +7,8 @@
 namespace flare::shaders {
 
 // レンズ要素:四角形をインスタンス描画して、HDR の作業用テクスチャに加算する。
-// FAMILY ごとに別のピクセルシェーダーになる(0=単純な形 1=模様 2=画像)。番号は flare/layout.h の Shape と同じ
+// FAMILY ごとに別のピクセルシェーダーになる(番号は flare/layout.h の Family と同じ)。
+// 0=単純な形 1=模様 2=画像 3=レンズの汚れ 4=レンズの汚れ(焼いておいた模様を読む)
 inline constexpr const char kElementHlsl[] = R"HLSL(
 #define GAUSS_EXTENT 2.5
 #define PI 3.14159265
@@ -16,14 +17,14 @@ inline constexpr const char kElementHlsl[] = R"HLSL(
 #endif
 
 cbuffer ViewCB : register(b0) {
-	float4 view;   // 1/幅, 1/高さ, -, -
+	float4 view;   // 1/幅, 1/高さ, 画面の外に足した幅, 高さ
 	float4 to0, to1, to2;   // 画像の色: sRGB のリニア → 計算
 };
 
 struct VSIn {
 	float4 a0 : INST0;   // 中心 xy, 向き cos sin
 	float4 a1 : INST1;   // 四角形の範囲 min xy, max xy
-	float4 a2 : INST2;   // 形, 色収差, 画像の番号, スクリーン
+	float4 a2 : INST2;   // 形, 色収差, 1ピクセルを分ける数(負のとき), スクリーン
 	float4 a3 : INST3;   // 円の範囲の半分(負なら全周), ぼかし, 向き, 虹色の量
 	float4 p0 : INST4;
 	float4 p1 : INST5;
@@ -53,7 +54,7 @@ struct VSOut {
 VSOut vs_element(VSIn i) {
 	float2 k = float2((i.vid & 1) != 0 ? 1.0 : 0.0, (i.vid & 2) != 0 ? 1.0 : 0.0);
 	float2 l = lerp(i.a1.xy, i.a1.zw, k);
-	float2 p = i.a0.xy + float2(l.x * i.a0.z - l.y * i.a0.w, l.x * i.a0.w + l.y * i.a0.z);
+	float2 p = i.a0.xy + float2(l.x * i.a0.z - l.y * i.a0.w, l.x * i.a0.w + l.y * i.a0.z) + view.zw;
 	VSOut o;
 	o.pos = float4(p.x * view.x * 2.0 - 1.0, 1.0 - p.y * view.y * 2.0, 0.0, 1.0);
 	o.l = l;
@@ -107,9 +108,8 @@ float noise2(float2 p) {
 	f = f * f * (3.0 - 2.0 * f);
 	return lerp(lerp(hash2(b), hash2(b + float2(1.0, 0.0)), f.x), lerp(hash2(b + float2(0.0, 1.0)), hash2(b + float2(1.0, 1.0)), f.x), f.y);
 }
-// 円周に沿った継ぎ目の無いノイズ。turn = 角度 / 2π、cells = 1周の山の数。
-// width = 1ピクセルが角度で何周分か。山がそれより細かくなる中心では平均の 0.5 に近づける
-float ring_noise(float turn, float cells, float evo, float seed, float width) {
+// 円周に沿った継ぎ目の無いノイズ。turn = 角度 / 2π、cells = 1周の山の数
+float ring_raw(float turn, float cells, float evo, float seed) {
 	float x = frac(turn) * cells;
 	float b = floor(x);
 	float f = x - b;
@@ -122,19 +122,70 @@ float ring_noise(float turn, float cells, float evo, float seed, float width) {
 	float2 k1 = float2(b1, e * 13.0 + seed);
 	float n0 = lerp(hash2(k0), hash2(k1), f);
 	float n1 = lerp(hash2(k0 + float2(0.0, 13.0)), hash2(k1 + float2(0.0, 13.0)), f);
-	return lerp(0.5, lerp(n0, n1, g), saturate(1.5 - 1.5 * cells * width));
+	return lerp(n0, n1, g);
+}
+// width = 1ピクセルが角度で何周分か。山がそれより細かくなる中心では平均の 0.5 に近づける
+float ring_soft(float raw, float cells, float width) { return lerp(0.5, raw, saturate(1.5 - 1.5 * cells * width)); }
+float ring_noise(float turn, float cells, float evo, float seed, float width) { return ring_soft(ring_raw(turn, cells, evo, seed), cells, width); }
+
+// 色収差では、大きさだけを変えた形を何枚も重ねる。中心から見た角度で決まるものは同じなので、先に1回だけ求める
+struct Fixed {
+	float arc;       // 円の範囲
+	float edge;      // 絞りの形: 中心から辺までの近さ / 火線: 片側への集まり
+	float4 n0;       // 円周に沿ったノイズ
+	float2 n1;
+	float3 cloud;    // 絞りの形のむら: 大きさのずれ t での値を t の2次式で表したもの
+	float t;         // 今重ねている1枚の、大きさのずれ(-1〜1)
+	bool empty;      // どの大きさでも何も描かない
+};
+Fixed no_fixed() {
+	Fixed k;
+	k.arc = 1.0;
+	k.edge = 1.0;
+	k.n0 = float4(0.0, 0.0, 0.0, 0.0);
+	k.n1 = float2(0.0, 0.0);
+	k.cloud = float3(0.0, 0.0, 0.0);
+	k.t = 0.0;
+	k.empty = false;
+	return k;
 }
 
 #if FAMILY == 0
+// 絞りの形のむらのうち、コーティングの濃淡
+float cloud_at(float2 n, float seed) { return noise2(n * 2.7 + seed) * 0.65 + noise2(n * 7.1 + seed) * 0.35; }
+// 色収差が小さければ、むらは3か所だけ求めて間を補う(8か所で求めるのと見分けがつかない)
+bool few_clouds(VSOut i) { return i.p2.z > 0.0 && i.a2.y > 0.0 && i.a2.y <= 0.1; }
+
+Fixed fixed_of(float2 l, VSOut i) {
+	Fixed k = no_fixed();
+	bool ray = i.a2.x > 0.5 && i.a2.x < 1.5;
+	if (ray || i.a2.x > 3.5) return k;
+	float2 n = l / i.p0.xy;
+	k.arc = arc_mask(n, i.a3);
+	k.empty = k.arc <= 0.0;
+	if (i.a2.x > 2.5) {
+		float seg = 2.0 * PI / i.p0.z;
+		float a = angle_abs(n);
+		// 絶対値の角度で折り返せるように、頂点を +X に置く
+		a = abs(a - seg * floor(a / seg + 0.5));
+		k.edge = lerp(cos(a) + sin(a) * i.p0.w, 1.0, i.p1.x);
+		if (length(n) * k.edge > (1.0 + i.p1.y) * (1.0 + i.a2.y)) k.empty = true;
+		if (!k.empty && few_clouds(i)) {
+			float inner = cloud_at(n / (1.0 - i.a2.y), i.p2.w), mid = cloud_at(n, i.p2.w), outer = cloud_at(n / (1.0 + i.a2.y), i.p2.w);
+			k.cloud = float3(mid, (outer - inner) * 0.5, (outer + inner) * 0.5 - mid);
+		}
+	}
+	return k;
+}
 // 形の明るさ(x)と、グラデーションの位置(y)
-float2 shape(float2 l, VSOut i) {
+float2 shape(float2 l, VSOut i, Fixed k) {
 	float2 o = float2(0.0, 0.0);
 	if (i.a2.x < 0.5) {
 		// Glow: p0 = 半径 xy, 芯, 減衰。端で値も傾きも 0
 		float2 n = l / i.p0.xy;
 		float r2 = dot(n, n);
 		float w = saturate(1.0 - r2);
-		o.x = pow(1.0 + r2 / (i.p0.z * i.p0.z), -i.p0.w) * w * w * arc_mask(n, i.a3);
+		o.x = pow(1.0 + r2 / (i.p0.z * i.p0.z), -i.p0.w) * w * w * k.arc;
 		o.y = sqrt(r2);
 	} else if (i.a2.x < 1.5) {
 		// 光の線: p0 = 長さ, 太さ, 先細り, 減衰 / p1 = 両側か, 太さの下限
@@ -146,14 +197,17 @@ float2 shape(float2 l, VSOut i) {
 		float w = 1.0 - a * a;
 		// 中心でとがらないように、減衰の始まりだけ丸める
 		float soft = sqrt(a * a + 0.0004) - 0.02;
-		o.x = gauss((l.y * l.y + back * back) / (s1 * s1)) * (s / s1) * exp(-i.p0.w * soft) * w * w;
+		// 細い線は、半ピクセル離れた2か所の平均にする。線が縦横に動いても、明るさがピクセルの周期でゆれない
+		float2 y = l.y + float2(-0.25, 0.25) * saturate(2.0 - s1 / i.p1.y);
+		y = (y * y + back * back) / (s1 * s1);
+		o.x = 0.5 * (gauss(y.x) + gauss(y.y)) * (s / s1) * exp(-i.p0.w * soft) * w * w;
 		o.y = a;
 	} else if (i.a2.x < 2.5) {
 		// Ring: p0 = 半径 xy, 平らな部分の半分, 内側のぼかし / p1 = 外側のぼかし
 		float2 n = l / i.p0.xy;
 		float d = length(n) - 1.0;
 		float e = max(abs(d) - i.p0.z, 0.0) / (d < 0.0 ? i.p0.w : i.p1.x);
-		o.x = gauss(e * e) * arc_mask(n, i.a3);
+		o.x = gauss(e * e) * k.arc;
 		float inner = i.p0.z + i.p0.w * GAUSS_EXTENT;
 		float outer = i.p0.z + i.p1.x * GAUSS_EXTENT;
 		o.y = saturate((d + inner) / (inner + outer));
@@ -161,23 +215,24 @@ float2 shape(float2 l, VSOut i) {
 		// 絞りの形: p0 = 半径 xy, 角の数, 辺の傾き / p1 = 丸み, ふちのぼかし, 塗り, ふちへの偏り / p2 = 線の明るさ, 線の太さ, むら, シード
 		float2 n = l / i.p0.xy;
 		float r = length(n);
-		float seg = 2.0 * PI / i.p0.z;
-		float a = angle_abs(n);
-		// 絶対値の角度で折り返せるように、頂点を +X に置く
-		a = abs(a - seg * floor(a / seg + 0.5));
-		float f = lerp(r * (cos(a) + sin(a) * i.p0.w), r, i.p1.x);   // 中心 0、ふち 1
+		float f = r * k.edge;   // 中心 0、ふち 1
 		// レンズの縁の影: q = 中心 xy, 半径(0 なら無し)。重なった所だけが残る
 		if (i.q.z > 0.0) f = max(f, 1.0 + length(n - i.q.xy) - i.q.z);
+		if (f >= 1.0 + i.p1.y) return o;
 		float edge = 1.0 - smoothstep(1.0 - i.p1.y, 1.0 + i.p1.y, f);
 		float s = saturate(f);
 		float fill = i.p1.z * lerp(1.0, s * s * s, i.p1.w);
 		float d = (f - 1.0 + i.p2.y * 1.5) / i.p2.y;
 		float v = fill + i.p2.x * gauss(d * d);
 		// むら: ガラスの同心円の跡と、コーティングの濃淡
-		float rings = noise2(float2(r * 26.0, i.p2.w));
-		float cloud = noise2(n * 2.7 + i.p2.w) * 0.65 + noise2(n * 7.1 + i.p2.w) * 0.35;
-		v *= lerp(1.0, 0.35 + 1.3 * (rings * 0.45 + cloud * 0.55), i.p2.z);
-		o.x = v * edge * arc_mask(n, i.a3);
+		if (i.p2.z > 0.0) {
+			float rings = noise2(float2(r * 26.0, i.p2.w));
+			float cloud;
+			if (few_clouds(i)) cloud = k.cloud.x + k.t * (k.cloud.y + k.t * k.cloud.z);
+			else cloud = cloud_at(n, i.p2.w);
+			v *= lerp(1.0, 0.35 + 1.3 * (rings * 0.45 + cloud * 0.55), i.p2.z);
+		}
+		o.x = v * edge * k.arc;
 		o.y = s;
 	} else {
 		// 帯: p0 = 長さの半分, 太さの半分, 端のぼかし, 横のぼかし
@@ -191,7 +246,7 @@ float2 shape(float2 l, VSOut i) {
 
 // (MSVC は1つの文字列が約16KBまでなので、ここで分ける)
 )HLSL" R"HLSL(
-#if FAMILY == 1
+#if FAMILY >= 3
 // レンズの模様。q = 模様の大きさを 1 とした画面の位置
 float lens_dust(float2 q, float seed) {
 	float v = 0.0;
@@ -267,72 +322,115 @@ float lens_rays(float2 d, float2 q, float seed, float px) {
 	return k * k * ends * lerp(0.15, 1.0, smoothstep(0.25, 0.75, n)) * 1.1;
 }
 
-// きらめき: 筋を1つずつゆらす。q = 量, 次の区間へ移った割合, 今と次の区間のシード
-float twinkle(float turn, float cells, float seed, float width, float4 q) {
-	if (q.x <= 0.0) return 1.0;
-	float n = lerp(ring_noise(turn, cells, 0.0, seed + q.z, width), ring_noise(turn, cells, 0.0, seed + q.w, width), q.y);
-	return 1.0 - q.x * saturate((n - 0.5) * 1.6 + 0.5);
+// 光の位置によらない模様。画面に固定なので、焼いておいて使い回せる
+float dirt_still(float2 q, VSOut i) {
+	float seed = i.p2.y;
+	float v = 0.0;
+	if (i.p1.x > 0.0) v += i.p1.x * lens_dust(q, seed);
+	if (i.p1.y > 0.0) v += i.p1.y * lens_scratch(q, seed, 0.75 / i.p0.w);
+	if (i.p1.z > 0.0) {
+		float2 m = q * 3.0 + seed;
+		float n = noise2(m) * 0.5 + noise2(m * 2.3 + 3.1) * 0.3 + noise2(m * 5.7 + 9.2) * 0.2;
+		v += i.p1.z * 0.3 * n * n;
+	}
+	if (i.q.x > 0.0) v += i.q.x * lens_fiber(q, seed, 0.75 / i.p0.w);
+	return v;
 }
+float2 dirt_place(float2 l, VSOut i) {
+	float c = cos(i.p1.w), s = sin(i.p1.w);
+	return float2(l.x * c + l.y * s, l.y * c - l.x * s) / i.p0.w;
+}
+#if FAMILY == 4
+Texture2D<float> baked : register(t0);
+#endif
+Fixed fixed_of(float2 l, VSOut i) { return no_fixed(); }
+float2 shape(float2 l, VSOut i, Fixed k) {
+	// LensTexture: p0 = 光の位置 xy, 光の届く範囲, 模様の大きさ / p1 = ほこり, 傷, くもり, 回転 / q = 糸くず, 放射状の筋, -, 減衰
+	float2 d = (l - i.p0.xy) / i.p0.z;
+	float2 q = dirt_place(l, i);
+#if FAMILY == 4
+	float v = baked.Load(int3(int2(i.pos.xy), 0));
+#else
+	float v = dirt_still(q, i);
+#endif
+	if (i.q.y > 0.0) v += i.q.y * lens_rays(d, q, i.p2.y, 1.0 / i.p0.z);
+	return float2(v * pow(1.0 + dot(d, d), -i.q.w), saturate(length(d) * 0.5));
+}
+float4 ps_bake(VSOut i) : SV_Target { return float4(dirt_still(dirt_place(i.l, i), i), 0.0, 0.0, 0.0); }
+#endif
 
-float2 shape(float2 l, VSOut i) {
-	float2 o = float2(0.0, 0.0);
+)HLSL" R"HLSL(
+#if FAMILY == 1
+// きらめき: 筋を1つずつゆらす。q = 量, 次の区間へ移った割合, 今と次の区間のシード
+float twinkle_raw(float turn, float cells, float seed, float4 q) { return lerp(ring_raw(turn, cells, 0.0, seed + q.z), ring_raw(turn, cells, 0.0, seed + q.w), q.y); }
+float twinkle(float raw, float cells, float width, float4 q) { return q.x <= 0.0 ? 1.0 : 1.0 - q.x * saturate((ring_soft(raw, cells, width) - 0.5) * 1.6 + 0.5); }
+
+// 角度だけで決まるノイズ。n0, n1 の並びは shape で使うときと同じ
+Fixed fixed_of(float2 l, VSOut i) {
+	Fixed k = no_fixed();
 	float evo = i.p2.x;
 	float seed = i.p2.y;
-	if (i.a2.x > 7.5) {
-		// LensTexture: p0 = 光の位置 xy, 光の届く範囲, 模様の大きさ / p1 = ほこり, 傷, くもり, 回転 / q = 糸くず, 放射状の筋, -, 減衰
-		float2 d = (l - i.p0.xy) / i.p0.z;
-		float lit = pow(1.0 + dot(d, d), -i.q.w);
-		float c = cos(i.p1.w), s = sin(i.p1.w);
-		float2 q = float2(l.x * c + l.y * s, l.y * c - l.x * s) / i.p0.w;
-		float v = 0.0;
-		if (i.p1.x > 0.0) v += i.p1.x * lens_dust(q, seed);
-		if (i.p1.y > 0.0) v += i.p1.y * lens_scratch(q, seed, 0.75 / i.p0.w);
-		if (i.p1.z > 0.0) {
-			float2 m = q * 3.0 + seed;
-			float n = noise2(m) * 0.5 + noise2(m * 2.3 + 3.1) * 0.3 + noise2(m * 5.7 + 9.2) * 0.2;
-			v += i.p1.z * 0.3 * n * n;
-		}
-		if (i.q.x > 0.0) v += i.q.x * lens_fiber(q, seed, 0.75 / i.p0.w);
-		if (i.q.y > 0.0) v += i.q.y * lens_rays(d, q, seed, 1.0 / i.p0.z);
-		o.x = v * lit;
-		o.y = saturate(length(d) * 0.5);
-		return o;
+	float2 n = l / i.p0.xy;
+	float turn = angle_of(n) / (2.0 * PI);
+	k.arc = arc_mask(n, i.a3);
+	k.empty = k.arc <= 0.0;
+	if (i.a2.x < 5.5) {
+		float d = length(n) - 1.0;
+		if (d < -i.p0.z - i.a2.y * 2.0 || d > i.p0.w + i.a2.y * (1.0 + i.p0.w)) k.empty = true;
+		if (k.empty) return k;
+		k.n0 = float4(ring_raw(turn, i.p1.x, evo, seed), ring_raw(turn, floor(i.p1.x * 0.31) + 3.0, evo, seed + 41.0),
+			ring_raw(turn, i.p1.x, evo, seed + 77.0), ring_raw(turn, floor(i.p1.x * 0.17) + 3.0, evo, seed + 113.0));
+		if (i.q.x > 0.0) k.n1.x = twinkle_raw(turn, floor(i.p1.x * 0.5) + 2.0, seed, i.q);
+	} else if (i.a2.x < 6.5) {
+		if (length(n) >= 1.0 + i.a2.y) k.empty = true;
+		if (k.empty) return k;
+		k.n0 = float4(ring_raw(turn, i.p1.x, evo, seed), ring_raw(turn, floor(i.p1.x * 2.3), evo * 1.3, seed + 41.0),
+			ring_raw(turn, floor(i.p1.x * 6.1), evo * 1.7, seed + 77.0), ring_raw(turn, floor(i.p1.x * 0.7) + 2.0, evo, seed + 131.0));
+		if (i.q.x > 0.0) k.n1.x = twinkle_raw(turn, i.p1.x, seed, i.q);
+	} else {
+		if (i.p1.z > 0.0) k.n1 = float2(ring_raw(turn, 90.0, evo, seed), ring_raw(turn, 230.0, evo, seed + 41.0));
+		float side = 0.5 + 0.5 * n.x / max(length(n), 1e-4);
+		k.edge = i.p0.w > 0.0 ? pow(max(side, 1e-4), 1.0 + 5.0 * i.p0.w) : 1.0;
 	}
+	return k;
+}
+float2 shape(float2 l, VSOut i, Fixed k) {
+	float2 o = float2(0.0, 0.0);
 	float2 n = l / i.p0.xy;
 	float r = length(n);
-	float turn = angle_of(n) / (2.0 * PI);
 	float width = 1.0 / (2.0 * PI * max(r * i.p2.z, 0.5));
 	if (i.a2.x < 5.5) {
 		// Hoop: p0 = 半径 xy, 内側の幅, 外側の幅 / p1 = 線の細かさ, 濃淡, 長さのばらつき
 		float d = r - 1.0;
 		if (d < -i.p0.z || d > i.p0.w) return o;
-		float a = ring_noise(turn, i.p1.x, evo, seed, width) * 0.65 + ring_noise(turn, floor(i.p1.x * 0.31) + 3.0, evo, seed + 41.0, width) * 0.35;
-		float b = ring_noise(turn, i.p1.x, evo, seed + 77.0, width) * 0.5 + ring_noise(turn, floor(i.p1.x * 0.17) + 3.0, evo, seed + 113.0, width) * 0.5;
+		float a = ring_soft(k.n0.x, i.p1.x, width) * 0.65 + ring_soft(k.n0.y, floor(i.p1.x * 0.31) + 3.0, width) * 0.35;
+		float b = ring_soft(k.n0.z, i.p1.x, width) * 0.5 + ring_soft(k.n0.w, floor(i.p1.x * 0.17) + 3.0, width) * 0.5;
 		float reach = (d < 0.0 ? i.p0.z : i.p0.w) * (1.0 - i.p1.z * b);
 		float t = saturate(1.0 - abs(d) / reach);
-		float k = saturate(a * 1.6 - 0.3);
-		o.x = t * t * t * lerp(1.0, k * k * 2.4, i.p1.y) * twinkle(turn, floor(i.p1.x * 0.5) + 2.0, seed, width, i.q) * arc_mask(n, i.a3);
+		float s = saturate(a * 1.6 - 0.3);
+		o.x = t * t * t * lerp(1.0, s * s * 2.4, i.p1.y) * twinkle(k.n1.x, floor(i.p1.x * 0.5) + 2.0, width, i.q) * k.arc;
 		o.y = saturate((d + i.p0.z) / (i.p0.z + i.p0.w));
 	} else if (i.a2.x < 6.5) {
 		// Shimmer: p0 = 半径 xy, 芯, 減衰 / p1 = 筋の細かさ, 濃淡, 細かい筋, 長さのばらつき
 		if (r >= 1.0) return o;
-		float a = ring_noise(turn, i.p1.x, evo, seed, width);
-		float b = ring_noise(turn, floor(i.p1.x * 2.3), evo * 1.3, seed + 41.0, width);
-		float c = ring_noise(turn, floor(i.p1.x * 6.1), evo * 1.7, seed + 77.0, width);
+		float a = ring_soft(k.n0.x, i.p1.x, width);
+		float b = ring_soft(k.n0.y, floor(i.p1.x * 2.3), width);
+		float c = ring_soft(k.n0.z, floor(i.p1.x * 6.1), width);
 		float m = lerp(a, a * 0.5 + b * 0.3 + c * 0.2, i.p1.z);
 		m = lerp(0.5, m, smoothstep(0.0, 0.12, r));   // 中心に筋が集まって見えないようにする
-		float k = saturate((m - 0.5) * 2.2 + 0.5);
-		float len = 1.0 - i.p1.w * (1.0 - ring_noise(turn, floor(i.p1.x * 0.7) + 2.0, evo, seed + 131.0, width));
-		float s = saturate(1.0 - r * r / (len * len));
-		o.x = pow(1.0 + r * r / (i.p0.z * i.p0.z), -i.p0.w) * s * s * lerp(1.0, k * k * 2.2, i.p1.y) * twinkle(turn, i.p1.x, seed, width, i.q) * arc_mask(n, i.a3);
+		float s = saturate((m - 0.5) * 2.2 + 0.5);
+		float len = 1.0 - i.p1.w * (1.0 - ring_soft(k.n0.w, floor(i.p1.x * 0.7) + 2.0, width));
+		float w = saturate(1.0 - r * r / (len * len));
+		o.x = pow(1.0 + r * r / (i.p0.z * i.p0.z), -i.p0.w) * w * w * lerp(1.0, s * s * 2.2, i.p1.y) * twinkle(k.n1.x, i.p1.x, width, i.q) * k.arc;
 		o.y = r;
 	} else {
 		// Caustic: p0 = 半径 xy, 曲がり, 片側への集まり / p1 = ふちの鋭さ, 内側への広がり, 細かい筋
 		// 光が折り重なる線(火線)は、線の片側で 1/√距離 で明るい。少しずつずれた線を4本重ねる
+		if (r >= 1.1) return o;
 		float v = 0.0;
 		float amp = 1.0;
-		for (int k = 0; k < 4; k++) {
-			float shift = i.p0.z * 0.3 * float(k) / (1.0 + 0.25 * float(k));
+		for (int j = 0; j < 4; j++) {
+			float shift = i.p0.z * 0.3 * float(j) / (1.0 + 0.25 * float(j));
 			float d = (1.0 - shift * 1.35) - length(n - float2(shift, 0.0));   // 内側が正
 			float e = d / i.p1.x;
 			float inside = 1.0 / sqrt(1.0 + max(e, 0.0)) * exp(-max(d, 0.0) / (i.p1.y * 0.5));
@@ -340,12 +438,9 @@ float2 shape(float2 l, VSOut i) {
 			v += amp * inside * outside;
 			amp *= 0.5;
 		}
-		float side = 0.5 + 0.5 * n.x / max(r, 1e-4);
-		side = lerp(1.0, pow(max(side, 1e-4), 1.0 + 5.0 * i.p0.w), i.p0.w > 0.0 ? 1.0 : 0.0);
-		float fine = ring_noise(turn, 90.0, evo, seed, width) * 0.6 + ring_noise(turn, 230.0, evo, seed + 41.0, width) * 0.4;
-		v *= side * lerp(1.0, 0.3 + 1.4 * fine, i.p1.z);
+		if (i.p1.z > 0.0) v *= lerp(1.0, 0.3 + 1.4 * (ring_soft(k.n1.x, 90.0, width) * 0.6 + ring_soft(k.n1.y, 230.0, width) * 0.4), i.p1.z);
 		float w = saturate((1.1 - r) * 10.0);
-		o.x = v * w * smoothstep(0.0, 0.25, r) * arc_mask(n, i.a3);
+		o.x = v * k.edge * w * smoothstep(0.0, 0.25, r) * k.arc;
 		o.y = saturate(r);
 	}
 	return o;
@@ -380,7 +475,8 @@ float3 picture(float4 t, float black, VSOut i) {
 	c = max(c - black, 0.0) / (1.0 - black) * saturate(t.a);
 	return float3(dot(to0.xyz, c), dot(to1.xyz, c), dot(to2.xyz, c));
 }
-float3 lit(float2 l, VSOut i) {
+Fixed fixed_of(float2 l, VSOut i) { return no_fixed(); }
+float3 lit(float2 l, VSOut i, Fixed k) {
 	// レンズの画像: p0 = 光の位置 xy, 光の届く範囲, 値がリニアか / p1 = 大きさの半分 xy, -, 回転 / q.w = 減衰
 	// 画像: p0 = 大きさの半分 xy, 黒レベル, 値がリニアか
 	bool lens = i.a2.x > 9.5;
@@ -395,28 +491,53 @@ float3 lit(float2 l, VSOut i) {
 	return picture(media.SampleGrad(lin_border, uv, gx, gy), i.p0.z, i) * gradient(saturate(length(n)), i) * arc_mask(n, i.a3);
 }
 #else
-float3 lit(float2 l, VSOut i) {
-	float2 g = shape(l, i);
+float3 lit(float2 l, VSOut i, Fixed k) {
+	float2 g = shape(l, i, k);
 	return gradient(g.y, i) * g.x;
 }
 #endif
 
-float4 ps_element(VSOut i) : SV_Target {
-	float3 c;
-	if (i.a2.y > 0.0) {
+// 要素の座標 l での色。色収差があれば重ねる
+float3 colored(float2 l, VSOut i) {
+	Fixed k = fixed_of(l, i);
+	float3 c = float3(0.0, 0.0, 0.0);
+	if (k.empty) {
+		// 四角形の隅など、何も無い所
+	} else if (i.a2.y > 0.0) {
 		// 色収差: 大きさを少しずつ変えて8回重ね、外を赤・内を青に寄せる(なめらかな虹になる)
-		c = float3(0.0, 0.0, 0.0);
 		float3 total = float3(0.0, 0.0, 0.0);
-		for (int k = 0; k < 8; k++) {
-			float t = (float(k) - 3.5) / 3.5;   // -1(内)〜 1(外)
+		for (int j = 0; j < 8; j++) {
+			float t = (float(j) - 3.5) / 3.5;   // -1(内)〜 1(外)
 			float3 w = max(1.0 - abs(t - float3(0.55, 0.0, -0.55)) / 0.7, 0.0);
-			c += lit(i.l / (1.0 + i.a2.y * t), i) * w;
+			k.t = t;
+			c += lit(l / (1.0 + i.a2.y * t), i, k) * w;
 			total += w;
 		}
 		c /= total;
 	} else {
-		c = lit(i.l, i);
+		c = lit(l, i, k);
 	}
+	return c;
+}
+
+float4 ps_element(VSOut i) : SV_Target {
+	float3 c;
+#if FAMILY < 2
+	float2 gx = ddx(i.l), gy = ddy(i.l); // 分岐の中では求められないので、先に出しておく
+	if (i.a2.z < -1.5) {
+		// ピクセルと同じくらい細かい形: 1ピクセルの中を n x n か所で求めて平均する。
+		// 1か所だけだと、光が動いたときに点が光ったり消えたりしてちらつく
+		int n = int(0.5 - i.a2.z);
+		c = float3(0.0, 0.0, 0.0);
+		[loop] for (int m = 0; m < n * n; m++) {
+			float2 o = (float2(float(m % n), float(m / n)) + 0.5) / float(n) - 0.5;
+			c += colored(i.l + gx * o.x + gy * o.y, i);
+		}
+		c /= float(n * n);
+	} else
+#endif
+	c = colored(i.l, i);
+	if (dot(abs(c), 1.0) <= 0.0) discard;   // 足すものが無ければ、書き込みを省く
 	// 計算の色空間によっては負の成分が出るが、足し合わせたあとで戻すのでそのまま残す
 	if (i.a2.w > 0.5) c = saturate(c);
 	return float4(c, 0.0);
@@ -430,7 +551,9 @@ cbuffer PostCB : register(b0) {
 	int4 opt;        // 合成: 出力 0=黒背景 1=透明 2=元画像に合成, トーンマッピング, 出力が8bitか, ブルームありか
 	                 // 拡大: 小さい段を足すか
 	float4 val;      // 合成: ブルームの強さ, ディザ, べきのガンマ(0 なら sRGB の曲線), 色収差 / 拡大: この段の重み
-	float4 grade;    // 合成: コントラスト, 彩度, -, -
+	float4 grade;    // 合成: コントラスト, 彩度, ブルームの画像の幅・高さ
+	float4 map;      // 合成: 画面 → 作業用の画像の倍率, 画面の外に足した幅・高さ, 色収差を重ねる数の上限
+	                 // ブルームの色収差: -, 中心 xy, 重ねる数の上限
 	float4 to0, to1, to2;        // 入力のリニア → 計算
 	float4 from0, from1, from2;  // 計算 → 入力のリニア
 	float4 luma;
@@ -485,6 +608,9 @@ float3 tonemap(float3 x) {
 
 // 小さい段の画素 k は、大きい段の画素 2k, 2k+1 にちょうど対応する(大きさが奇数でもずれない)
 float3 tap(Texture2D<float4> t, float2 p, float2 inv) { return t.SampleLevel(lin_border, p * inv, 0.0).rgb; }
+// 要素を足した画像を読むときに使う。光が強すぎて 16bit の上限を超えた所(無限大)を上限で止めて、
+// 無限大 × 0 で壊れた値がにじみで広がらないようにする(min は、片方が NaN ならもう片方を返す)
+float3 finite(float3 c) { return max(min(c, 60000.0), -60000.0); }
 
 // 13タップの縮小
 float3 down13(float2 p, float2 inv) {
@@ -495,7 +621,7 @@ float3 down13(float2 p, float2 inv) {
 		+ tap(tex0, p + float2(2.0, 0.0), inv) + tap(tex0, p + float2(0.0, 2.0), inv)) * 0.0625;
 	c += (tap(tex0, p + float2(-2.0, -2.0), inv) + tap(tex0, p + float2(2.0, -2.0), inv)
 		+ tap(tex0, p + float2(-2.0, 2.0), inv) + tap(tex0, p + float2(2.0, 2.0), inv)) * 0.03125;
-	return c;
+	return finite(c);
 }
 
 // 3次Bスプラインの拡大(線形補間4回)。p は読む画像のピクセル座標
@@ -516,33 +642,34 @@ float3 bspline(Texture2D<float4> t, float2 p, float2 inv) {
 		+ (tap(t, float2(h0.x, h1.y), inv) * g0.x + tap(t, h1, inv) * g1.x) * g1.y;
 }
 
-// p = 画面の位置(ピクセル)
-float3 light_at(float2 p) {
-	float3 c = tex0.SampleLevel(lin_border, p / float2(size.xy), 0.0).rgb;
-	if (opt.w != 0) c += bspline(tex2, p * 0.5, 1.0 / float2(size.zw)) * val.x;
-	return c;
+// レンズ全体の色収差: 中心から離れるほど、赤を外へ・青を内へずらして重ねる。
+// ずれが大きい所ほど細かく重ねて、細い線が何本にも分かれて見えないようにする。
+// この幅(-8/7 〜 8/7)は、画面の外に足す幅の計算(flare_renderer.cpp の margin)でも使う
+float3 spread(Texture2D<float4> t, float2 p, float2 mid, float2 inv, float limit) {
+	float2 d = p - mid;
+	float s = val.w * 0.1;
+	int n = int(clamp(ceil(length(d) * s * (2.0 * 8.0 / 7.0) / 1.5), 4.0, limit));
+	float3 c = float3(0.0, 0.0, 0.0);
+	float3 total = float3(0.0, 0.0, 0.0);
+	[loop] for (int k = 0; k < n; k++) {
+		float x = ((float(k) + 0.5) / float(n) * 2.0 - 1.0) * (8.0 / 7.0);
+		float3 w = max(1.0 - abs(x - float3(0.55, 0.0, -0.55)) / 0.7, 0.0);
+		c += finite(tap(t, mid + d / (1.0 + s * x), inv)) * w;
+		total += w;
+	}
+	return c / total;
 }
 
 // 要素を足し終えた光。レンズ全体の色収差・コントラスト・彩度を掛ける
 float3 final_light(int2 id) {
-	float2 p = float2(id) + 0.5;
+	float2 p = (float2(id) + 0.5) * map.x + map.yz;
+	float2 inv = 1.0 / float2(size.zw);
 	float3 c;
-	if (val.w > 0.0) {
-		// 画面の中心から離れるほど、赤を外へ・青を内へずらす
-		float2 mid = float2(size.xy) * 0.5;
-		c = float3(0.0, 0.0, 0.0);
-		float3 total = float3(0.0, 0.0, 0.0);
-		for (int k = 0; k < 8; k++) {
-			float t = (float(k) - 3.5) / 3.5;
-			float3 w = max(1.0 - abs(t - float3(0.55, 0.0, -0.55)) / 0.7, 0.0);
-			c += light_at(mid + (p - mid) / (1.0 + val.w * 0.1 * t)) * w;
-			total += w;
-		}
-		c /= total;
-	} else {
-		c = tex0.Load(int3(id, 0)).rgb;
-		if (opt.w != 0) c += bspline(tex2, p * 0.5, 1.0 / float2(size.zw)) * val.x;
-	}
+	if (val.w > 0.0) c = spread(tex0, p, float2(size.xy) * 0.5 * map.x + map.yz, inv, map.w);
+	else if (map.x < 1.0) c = finite(tap(tex0, p, inv));
+	else c = finite(tex0.Load(int3(int2(p), 0)).rgb);
+	// ブルームの色収差は、半分の大きさのうちに済ませてある(cs_spread)
+	if (opt.w != 0) c += bspline(tex2, p * 0.5, 1.0 / grade.zw) * val.x;
 	if (grade.x != 1.0) {
 		// 中間の明るさ(0.18)を保って、暗い光を沈める/持ち上げる
 		float l = max(dot(c, luma.xyz), 1e-7);
@@ -562,6 +689,7 @@ float4 composite(int2 id) {
 		// 元画像は「黒の上に重ねた見た目」としてリニアにし、光で増えた分だけを足す。
 		// 光の無い所は元画像とまったく同じになる(LuminousGlow と同じ考え方)
 		b = tex1.Load(int3(id, 0));
+		if (dot(abs(light), 1.0) <= 0.0) return b;
 		float3 s = decode_w(b.rgb);
 		e = b.rgb + (encode_w(tonemap(s + light)) - encode_w(tonemap(s)));
 	} else {
@@ -603,6 +731,13 @@ void cs_up(uint3 id : SV_DispatchThreadID) {
 	float3 c = tex0.Load(int3(id.xy, 0)).rgb * val.x;
 	if (opt.x != 0) c += bspline(tex1, (float2(id.xy) + 0.5) * 0.5, 1.0 / float2(size.zw));
 	out0[id.xy] = float4(c, 0.0);
+}
+
+// ブルームの色収差。なめらかなので、半分の大きさで掛ければ足りる
+[numthreads(8, 8, 1)]
+void cs_spread(uint3 id : SV_DispatchThreadID) {
+	if ((int)id.x >= size.x || (int)id.y >= size.y) return;
+	out0[id.xy] = float4(spread(tex0, float2(id.xy) + 0.5, map.yz, 1.0 / float2(size.zw), map.w), 0.0);
 }
 
 [numthreads(8, 8, 1)]

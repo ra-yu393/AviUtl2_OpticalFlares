@@ -122,6 +122,7 @@ void fill_edit() {
 }
 
 EDIT_HANDLE handle;
+int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
 HOST_APP_TABLE host;
 void fill_host() {
 	handle.call_edit_section = [](void (*f)(EDIT_SECTION*)) { f(&edit); return true; };
@@ -134,6 +135,7 @@ void fill_host() {
 		f(param, frame, blue.data(), 16, 9, 16 * 4);
 		return true;
 	};
+	handle.get_edit_state = [] { return edit_state; };
 	handle.get_edit_info = [](EDIT_INFO* i, int size) { std::memcpy(static_cast<void*>(i), &info, static_cast<size_t>(size)); };
 	handle.get_high_dpi_ratio = []() { return 1.0f; };
 	handle.get_direct3d_device = []() { return static_cast<ID3D11Device3*>(static_cast<ID3D11Device*>(dev.Get())); }; // 使うのは ID3D11Device の関数だけ(古い Wine には Device3 が無い)
@@ -718,6 +720,28 @@ int main(int argc, char** argv) {
 	CHECK(lit > before && shine(1) == before && shine(2) < lit && shine(3) < lit);
 	filter_hide->value = 0;
 	fx->value = keep_x; fy->value = keep_y;
+
+	// 「仕上げ::品質」の「編集中だけ軽く」は、出力のときだけ標準の絵になる
+	{
+		auto* quality = find_item<FILTER_ITEM_SELECT>(filters[1], L"仕上げ::品質");
+		CHECK(quality && quality->value == 0);
+		const auto whole = [&](int value, int state) {
+			quality->value = value;
+			edit_state = state;
+			dev->CreateRenderTargetView(image.Get(), nullptr, rtv.ReleaseAndGetAddressOf());
+			ctx->ClearRenderTargetView(rtv.Get(), gray);
+			filters[1]->func_proc_video(&video);
+			std::vector<int> px;
+			for (int y = 0; y < 180; y += 3) for (int x = 0; x < 320; x += 3) px.push_back(pixel(x, y));
+			return px;
+		};
+		const auto fine = whole(0, EDIT_HANDLE::EDIT_STATE_EDIT), light = whole(2, EDIT_HANDLE::EDIT_STATE_EDIT);
+		CHECK(fine != light);
+		CHECK(whole(1, EDIT_HANDLE::EDIT_STATE_EDIT) == light && whole(1, EDIT_HANDLE::EDIT_STATE_PLAY) == light && whole(1, EDIT_HANDLE::EDIT_STATE_SAVE) == fine);
+		CHECK(whole(0, EDIT_HANDLE::EDIT_STATE_SAVE) == fine && whole(2, EDIT_HANDLE::EDIT_STATE_SAVE) == light);
+		quality->value = 0;
+		edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
+	}
 
 	// 「初期値に戻す」は、描画で値が変わったあとでも元の初期値を書く
 	auto* reset = find_item<FILTER_ITEM_BUTTON>(filters[0], L"基本::初期値に戻す");
