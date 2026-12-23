@@ -1,6 +1,7 @@
 #include "editor.h"
 #include "../host/items.h"
 #include "dialogs.h"
+#include "lens_view.h"
 #include "theme.h"
 #include "../core/log.h"
 #include "../core/names.h"
@@ -17,11 +18,13 @@ namespace flare::ui {
 namespace {
 
 bool can_use_image(ElementType t) {
-	return t == ElementType::Image || t == ElementType::Iris || t == ElementType::Polygon || t == ElementType::MultiIris || t == ElementType::Orbs || t == ElementType::LensTexture;
+	return t == ElementType::Image || t == ElementType::Iris || t == ElementType::Polygon || t == ElementType::MultiIris || t == ElementType::LensGhosts || t == ElementType::Orbs || t == ElementType::LensTexture;
 }
 bool uses_arc(ElementType t) {
 	return t != ElementType::Streak && t != ElementType::Orbs && t != ElementType::Stripe && t != ElementType::LensTexture;
 }
+
+uint32_t next_seed(uint32_t seed) { return (seed * 7919u + 104729u) % static_cast<uint32_t>(kMaxSeed); }
 
 std::string file_name(const std::string& path) {
 	if (const int layer = file_layer(path)) return "レイヤー" + std::to_string(layer) + "のオブジェクト";
@@ -1341,6 +1344,38 @@ void Editor::element_properties(Element& e) {
 	};
 
 	std::vector<Row> rows;
+	const auto param_row = [&](size_t i) {
+		const ParamDesc& d = desc.params[i];
+		Row r;
+		r.key = std::string("params.") + d.key;
+		r.label = d.label;
+		r.number = &e.params[i];
+		r.def = d.def;
+		r.min = d.min;
+		r.max = d.max;
+		r.integer = d.integer;
+		return r;
+	};
+	size_t last = desc.params.size();
+	if (e.type == ElementType::LensGhosts) {
+		// レンズの項目は、形の項目と分けていちばん上に出す
+		last = iris::Own;
+		rows.clear();
+		int kind = static_cast<int>(e.params[lens_ghosts::Lens]);
+		for (size_t i = iris::Own; i < desc.params.size(); i++) rows.push_back(param_row(i));
+		Row& r = rows[lens_ghosts::Lens - iris::Own];
+		r.choice = &kind;
+		r.choices = desc.params[lens_ghosts::Lens].choices;
+		section("レンズ", true, rows, nullptr, [&] { lens_view(e); return false; });
+		e.params[lens_ghosts::Lens] = static_cast<float>(kind);
+		if (ImGui::Button("色を変える")) { e.seed = next_seed(e.seed); changed("色を変える"); }
+		tooltip("反射を減らすコーティングの組み合わせを変える。並びと大きさは変わらない(「動きとばらつき」のシードと同じ)");
+		same_line_if_fits(button_width("Iris に分ける"));
+		if (ImGui::Button("Iris に分ける")) defer([this] { doc_.split_ghosts(); });
+		tooltip("今の並びを、1つずつ直せる Iris にして、1つのグループにまとめる。見た目はほぼ同じ(レンズの縁での欠けは無くなる)。Ctrl+Z で戻せる");
+	}
+
+	rows.clear();
 	common(rows, &Element::brightness);
 	common(rows, &Element::size);
 	common(rows, &Element::aspect);
@@ -1389,21 +1424,12 @@ void Editor::element_properties(Element& e) {
 	rows.clear();
 	const bool shaped = e.type != ElementType::Image && e.type != ElementType::LensTexture && can_use_image(e.type);
 	if (e.type == ElementType::LensTexture) check(rows, "align", "光源の方へ回す", &e.align, false);
-	for (size_t i = shaped && !e.file.empty() ? static_cast<size_t>(iris::Own) : 0; i < desc.params.size(); i++) {
-		const ParamDesc& d = desc.params[i];
+	for (size_t i = shaped && !e.file.empty() ? static_cast<size_t>(iris::Own) : 0; i < last; i++) {
 		const auto pattern = [i] { return i <= lens_texture::Smudge || i == lens_texture::Fiber || i == lens_texture::Rays; };
 		if (e.type == ElementType::LensTexture && !e.file.empty() && pattern()) continue; // 作り付けの模様の項目
-		Row r;
-		r.key = std::string("params.") + d.key;
-		r.label = d.label;
-		r.number = &e.params[i];
-		r.def = d.def;
-		r.min = d.min;
-		r.max = d.max;
-		r.integer = d.integer;
-		rows.push_back(r);
+		rows.push_back(param_row(i));
 	}
-	if (!rows.empty()) section((std::string(desc.label) + " の項目###shape").c_str(), true, rows);
+	if (!rows.empty()) section(e.type == ElementType::LensGhosts ? "ゴーストの形###shape" : (std::string(desc.label) + " の項目###shape").c_str(), true, rows);
 
 	if (e.type != ElementType::LensTexture) {
 		rows.clear();
@@ -1430,7 +1456,7 @@ void Editor::element_properties(Element& e) {
 		ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - w, 40.0f));
 		bool edited = ImGui::InputInt("##seed", &seed, 0);
 		ImGui::SameLine();
-		if (ImGui::Button("変える")) { seed = static_cast<int>((e.seed * 7919u + 104729u) % static_cast<uint32_t>(kMaxSeed)); edited = true; }
+		if (ImGui::Button("変える")) { seed = static_cast<int>(next_seed(e.seed)); edited = true; }
 		if (edited) e.seed = static_cast<uint32_t>(std::clamp(seed, 0, static_cast<int>(kMaxSeed)));
 		return edited;
 	});

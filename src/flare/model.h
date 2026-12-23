@@ -16,7 +16,7 @@ inline constexpr size_t kMaxTypeParams = 20;  // 種類ごとの項目の数
 
 enum class ElementType : int {
 	Glow = 0, Glint, Streak, Ring,
-	MultiGlint, Hoop, Iris, MultiIris, Orbs, Sparkle, Shimmer, SpikeBall, Caustic, Stripe, Polygon, LensTexture, Image,
+	MultiGlint, Hoop, Iris, MultiIris, LensGhosts, Orbs, Sparkle, Shimmer, SpikeBall, Caustic, Stripe, Polygon, LensTexture, Image,
 	Count
 };
 enum class BlendMode : int { Add = 0, Screen };
@@ -32,6 +32,7 @@ struct ParamDesc {
 	const char* label; // 表示名(日本語)
 	float def, min, max;
 	bool integer = false;
+	const char* choices = nullptr; // 選択肢の名前("\0" 区切り)。あれば 0 からの番号
 };
 struct TypeDesc {
 	const char* key;
@@ -47,9 +48,10 @@ namespace streak { enum { Count, Thickness, Taper, Falloff, Spread, LengthRandom
 namespace ring { enum { Thickness, SoftIn, SoftOut }; }
 namespace multi_glint { enum { Points, Spread, Count, Thickness, Taper, Falloff, SizeRandom, BrightRandom, LengthRandom, HueRandom }; }
 namespace hoop { enum { WidthIn, WidthOut, Density, Contrast, LengthRandom }; }
-// Iris と Polygon は同じ並び。MultiIris と Orbs は、形の項目(Sides〜Texture)の後ろに自分の項目を持つ
+// Iris と Polygon は同じ並び。MultiIris・LensGhosts・Orbs は、形の項目(Sides〜Texture)の後ろに自分の項目を持つ
 namespace iris { enum { Sides, Roundness, Star, Softness, Fill, Edge, Outline, OutlineWidth, Texture, Own }; }
 namespace multi_iris { enum { Count = iris::Own, Range, Scatter, SizeRandom, BrightRandom, RotationRandom, HueRandom }; }
+namespace lens_ghosts { enum { Lens = iris::Own, Count, Stop, Focus, Spread, Coating, Even, Vignette }; }
 namespace orbs { enum { Count = iris::Own, OrbSize, SizeRandom, BrightRandom, HueRandom, Reach, OnLens }; }
 namespace sparkle { enum { Count, Inner, Length, Thickness, Falloff, LengthRandom, BrightRandom }; }
 namespace shimmer { enum { Core, Falloff, Density, Contrast, Detail, LengthRandom }; }
@@ -106,7 +108,7 @@ struct Element {
 	// 全体の設定に従うか
 	bool follow_brightness = true, follow_scale = true, follow_color = true;
 	uint32_t seed = 1;
-	// 画像・動画のパスか、ほかのオブジェクト(layer_file)。Image のほか、Iris・Polygon・MultiIris・Orbs・LensTexture でも形の代わりに使う
+	// 画像・動画のパスか、ほかのオブジェクト(layer_file)。Image のほか、Iris・Polygon・MultiIris・LensGhosts・Orbs・LensTexture でも形の代わりに使う
 	std::string file;
 	std::vector<ColorStop> gradient{ ColorStop{} }; // 1〜4色、位置の順
 	std::array<float, kMaxTypeParams> params{};

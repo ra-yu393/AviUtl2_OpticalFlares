@@ -55,6 +55,8 @@ public:
 	bool duplicate_selected();
 	// 選んだ要素を、before 番目の要素の前へ動かす(要素の数なら最後へ)
 	bool move_selected(int before);
+	// 今の要素が Lens Ghosts なら、ゴーストを1つずつの Iris に分けて、グループにする
+	bool split_ghosts();
 	bool group_selected();
 	bool ungroup_selected();
 	bool rename(int index, const std::string& name);

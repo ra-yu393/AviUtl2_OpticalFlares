@@ -1,4 +1,5 @@
 #include "document.h"
+#include "../flare/lens.h"
 
 #include <algorithm>
 #include <cmath>
@@ -195,6 +196,18 @@ std::string Document::unused_group_name() const {
 	}
 }
 
+bool Document::split_ghosts() {
+	const Element* e = current_element();
+	if (!e || e->type != ElementType::LensGhosts || e->locked) return false;
+	std::vector<Element> list = lens::split(*e);
+	if (list.empty()) return false;
+	const std::string name = unused_group_name();
+	for (Element& it : list) it.group = name;
+	const int at = current_;
+	def_.elements.erase(def_.elements.begin() + at);
+	return insert(at, std::move(list), "Iris に分ける");
+}
+
 bool Document::group_selected() {
 	if (selection_.empty()) return false;
 	// 離れた要素は、最初に選んだ場所へ集める
@@ -290,6 +303,7 @@ void vary(Element* e, float amount, uint32_t seed, float hue) {
 	const auto& params = type_desc(e->type).params;
 	for (size_t i = 0; i < params.size(); i++) {
 		const ParamDesc& d = params[i];
+		if (d.choices) continue; // 番号の近さに意味が無い
 		e->params[i] = scale(e->params[i], 0.8f, d.min, d.max);
 		if (d.integer) e->params[i] = std::round(e->params[i]);
 	}

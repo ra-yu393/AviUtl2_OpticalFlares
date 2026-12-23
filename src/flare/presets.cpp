@@ -239,6 +239,35 @@ const Source kSources[] = {
 {"type":"multi_glint","name":"小さな星","brightness":1.4,"size":1.5,"seed":111,"gradient":[[0,"#ffffff"],[1,"#a0f0ff"]],"params":{"points":34,"count":4,"thickness":0.045,"size_random":0.85,"hue_random":0.5}},
 {"type":"ring","name":"淡い虹の輪","brightness":0.035,"size":0.85,"spectrum":1,"params":{"thickness":0.02,"soft_in":0.08,"soft_out":0.08}}
 ]})JSON" },
+{ "本物のレンズ", R"JSON({"schema":1,"name":"逆光のポートレート","tags":["レンズ","ゴースト","標準","暖色","逆光"],"global":{"chroma":0.1},"elements":[
+{"type":"glow","name":"広い光","brightness":0.28,"size":2.8,"gradient":[[0,"#fff0dc"],[0.45,"#ffb878"],[1,"#7a3c28"]],"params":{"core":0.14,"falloff":0.85}},
+{"type":"glow","name":"芯","brightness":5,"size":0.7,"gradient":[[0,"#ffffff"],[1,"#ffe4c0"]],"params":{"core":0.07,"falloff":1.5}},
+{"type":"shimmer","name":"筋","brightness":0.45,"size":1.3,"seed":12,"gradient":[[0,"#fff4e4"],[1,"#ffb070"]],"params":{"core":0.12,"falloff":1,"density":26,"contrast":0.55,"detail":0.6,"length_random":0.5}},
+{"type":"lens_ghosts","name":"標準レンズのゴースト","brightness":0.32,"chroma":0.2,"rotation":9,"seed":1,"gradient":[[0,"#ffe8cc"],[1,"#fff6ea"]],"params":{"lens":0,"stop":5.6,"count":18,"sides":9,"roundness":0.55,"even":0.45}}
+]})JSON" },
+{ "本物のレンズ", R"JSON({"schema":1,"name":"広角の太陽","tags":["レンズ","ゴースト","広角","太陽","青空"],"global":{"chroma":0.1},"elements":[
+{"type":"glow","name":"広い光","brightness":0.24,"size":2,"gradient":[[0,"#ffffff"],[0.5,"#d0e4ff"],[1,"#3c68b8"]],"params":{"core":0.1,"falloff":0.95}},
+{"type":"glow","name":"芯","brightness":7,"size":0.5,"gradient":[[0,"#ffffff"],[1,"#fff4dc"]],"params":{"core":0.06,"falloff":1.6}},
+{"type":"glint","name":"絞りの光条","brightness":1.7,"size":1,"rotation":5,"gradient":[[0,"#ffffff"],[1,"#fff0d8"]],"params":{"count":18,"thickness":0.011,"taper":1.5,"falloff":4.4,"length_random":0.12,"bright_random":0.12,"angle_random":0}},
+{"type":"lens_ghosts","name":"広角レンズのゴースト","brightness":0.55,"chroma":0.3,"rotation":5,"seed":4,"params":{"lens":1,"stop":11,"count":34,"sides":9,"roundness":0.2,"even":0.55,"outline":0.6,"spread":1.15}}
+]})JSON" },
+{ "本物のレンズ", R"JSON({"schema":1,"name":"望遠の夕日","tags":["レンズ","ゴースト","望遠","夕方","赤"],"global":{"chroma":0.12},"elements":[
+{"type":"glow","name":"夕焼けの広がり","brightness":0.4,"size":3,"gradient":[[0,"#ffd090"],[0.4,"#ff7030"],[1,"#601830"]],"params":{"core":0.14,"falloff":0.8}},
+{"type":"glow","name":"芯","brightness":5,"size":0.9,"gradient":[[0,"#fffce8"],[0.4,"#ffd080"],[1,"#ff7028"]],"params":{"core":0.09,"falloff":1.5}},
+{"type":"lens_ghosts","name":"望遠レンズのゴースト","brightness":0.3,"chroma":0.2,"rotation":14,"seed":2,"gradient":[[0,"#ffe0b8"],[1,"#fff0dc"]],"params":{"lens":2,"stop":5.6,"count":16,"sides":8,"roundness":0.5,"even":0.45,"softness":0.06}}
+]})JSON" },
+{ "本物のレンズ", R"JSON({"schema":1,"name":"ズームレンズの舞台照明","tags":["レンズ","ゴースト","ズーム","青","舞台"],"global":{"chroma":0.1},"elements":[
+{"type":"glow","name":"広い光","brightness":0.2,"size":2,"gradient":[[0,"#eaf2ff"],[0.5,"#7098f0"],[1,"#182860"]],"params":{"core":0.11,"falloff":0.95}},
+{"type":"glow","name":"芯","brightness":6,"size":0.5,"gradient":[[0,"#ffffff"],[1,"#c8dcff"]],"params":{"core":0.07,"falloff":1.6}},
+{"type":"glint","name":"光条","brightness":1.2,"size":0.9,"rotation":20,"gradient":[[0,"#ffffff"],[1,"#a8c4ff"]],"params":{"count":8,"thickness":0.012,"taper":1.5,"falloff":4.6,"length_random":0.05,"bright_random":0.05,"angle_random":0}},
+{"type":"lens_ghosts","name":"ズームレンズのゴースト","brightness":0.2,"chroma":0.3,"rotation":20,"seed":5,"params":{"lens":3,"stop":4,"count":45,"sides":8,"roundness":0.15,"even":0.6,"outline":0.55}}
+]})JSON" },
+{ "本物のレンズ", R"JSON({"schema":1,"name":"コーティングの無い古いレンズ","tags":["レンズ","ゴースト","オールド","レトロ","暖色"],"global":{"saturation":0.9},"elements":[
+{"type":"glow","name":"白っぽいもや","brightness":0.34,"size":3.4,"gradient":[[0,"#fff4dc"],[0.5,"#d8a070"],[1,"#5a4438"]],"params":{"core":0.18,"falloff":0.75}},
+{"type":"glow","name":"芯","brightness":4,"size":0.7,"gradient":[[0,"#ffffff"],[1,"#ffe0b0"]],"params":{"core":0.1,"falloff":1.4}},
+{"type":"ring","name":"虹の輪","brightness":0.025,"size":1.15,"spectrum":0.8,"gradient":[[0,"#ffe8c8"]],"params":{"thickness":0.02,"soft_in":0.05,"soft_out":0.06}},
+{"type":"lens_ghosts","name":"古いレンズのゴースト","brightness":0.3,"chroma":0.25,"rotation":18,"seed":3,"gradient":[[0,"#ffe0b0"],[0.8,"#ffd8a8"],[1,"#ffc0d8"]],"params":{"lens":4,"stop":6.3,"count":14,"coating":0.25,"sides":5,"roundness":0.6,"even":0.5,"softness":0.08,"texture":0.25}}
+]})JSON" }
 };
 
 std::vector<BuiltinPreset> make() {

@@ -11,6 +11,7 @@ add_library(LuminousFlare SHARED
 	src/flare/color.cpp
 	src/flare/json.cpp
 	src/flare/layout.cpp
+	src/flare/lens.cpp
 	src/flare/model.cpp
 	src/flare/presets.cpp
 	src/flare/camera.cpp
@@ -28,6 +29,7 @@ add_library(LuminousFlare SHARED
 	src/window/dialogs.cpp
 	src/window/editor.cpp
 	src/window/graphics.cpp
+	src/window/lens_view.cpp
 	src/window/main_window.cpp
 	src/window/theme.cpp
 	src/window/widgets.cpp
@@ -76,7 +78,7 @@ target_link_libraries(LuminousFlare PRIVATE imgui d3d11 dxgi d3dcompiler ole32 s
 option(FLARE_BUILD_TESTS "試験プログラムを作る" OFF)
 if(FLARE_BUILD_TESTS)
 	enable_testing()
-	set(FLARE_CORE src/flare/animate.cpp src/flare/camera.cpp src/flare/color.cpp src/flare/json.cpp src/flare/layout.cpp src/flare/model.cpp src/flare/presets.cpp src/flare/source.cpp)
+	set(FLARE_CORE src/flare/animate.cpp src/flare/camera.cpp src/flare/color.cpp src/flare/json.cpp src/flare/layout.cpp src/flare/lens.cpp src/flare/model.cpp src/flare/presets.cpp src/flare/source.cpp)
 	add_executable(core_tests tests/core_tests.cpp ${FLARE_CORE} src/editor/document.cpp src/editor/library.cpp)
 	add_executable(render_tests tests/render_tests.cpp ${FLARE_CORE} src/core/log.cpp src/gpu/flare_renderer.cpp src/gpu/grid_sampler.cpp src/gpu/media.cpp src/gpu/state_guard.cpp)
 	foreach(t core_tests render_tests)

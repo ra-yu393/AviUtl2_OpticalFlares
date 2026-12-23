@@ -26,6 +26,7 @@ FlareDef sample_of(ElementType type) {
 	case ElementType::Iris: case ElementType::Polygon: e.size = 0.7f; break;
 	case ElementType::Caustic: e.size = 0.8f; break;
 	case ElementType::MultiIris: e.size = 0.45f; e.brightness = 0.35f; break;
+	case ElementType::LensGhosts: e.brightness = 0.5f; e.params[lens_ghosts::Lens] = 2; break;
 	case ElementType::Orbs: e.params[orbs::OrbSize] = 0.14f; e.brightness = 1.5f; break;
 	case ElementType::Ring: case ElementType::Hoop: e.size = 0.75f; break;
 	case ElementType::Streak: e.size = 1.7f; e.params[streak::Thickness] = 0.02f; e.brightness = 1.5f; break;

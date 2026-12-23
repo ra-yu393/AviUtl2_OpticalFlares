@@ -1,5 +1,6 @@
 #include "model.h"
 #include "json.h"
+#include "lens.h"
 
 #include <algorithm>
 #include <cmath>
@@ -78,6 +79,17 @@ const TypeDesc& type_desc(ElementType type) {
 			{ "bright_random", "明るさのばらつき", 0.6f, 0.0f, 1.0f },
 			{ "rotation_random", "回転のばらつき", 0.0f, 0.0f, 1.0f },
 			{ "hue_random", "色のばらつき", 0.4f, 0.0f, 1.0f },
+		} },
+		{ "lens_ghosts", "Lens Ghosts", {
+			FLARE_IRIS_PARAMS(7, 0.35f, 0.0f, 0.05f, 0.55f, 0.45f, 0.45f, 0.025f, 0.15f)
+			{ "lens", "レンズの種類", 0, 0, lens::kLensCount - 1, true, lens::lens_labels() },
+			{ "count", "個数", 20, 1, 200, true },
+			{ "stop", "絞り(F値)", 5.6f, 1.0f, 32.0f },
+			{ "focus", "ピント", 0.0f, 0.0f, 1.0f },
+			{ "spread", "並びの広がり", 1.0f, 0.0f, 4.0f },
+			{ "coating", "コーティングの色", 0.8f, 0.0f, 1.0f },
+			{ "even", "明るさをそろえる", 0.5f, 0.0f, 1.0f },
+			{ "vignette", "レンズの縁で欠ける量", 1.0f, 0.0f, 1.0f },
 		} },
 		{ "orbs", "Orbs", {
 			FLARE_IRIS_PARAMS(8, 1.0f, 0.0f, 0.15f, 0.5f, 0.5f, 0.3f, 0.05f, 0.2f)
@@ -161,9 +173,10 @@ Element make_element(ElementType type) {
 	e.type = type;
 	const auto& d = type_desc(type);
 	e.name = d.label;
-	switch (type) { // 1つだけ足したときに見やすい大きさ
+	switch (type) { // 1つだけ足したときに見やすい大きさと明るさ
 	case ElementType::Iris: case ElementType::Polygon: e.size = 0.25f; break;
 	case ElementType::MultiIris: e.size = 0.2f; break;
+	case ElementType::LensGhosts: e.brightness = 0.3f; e.chroma = 0.2f; break; // 大きさ 1 がレンズの計算どおり
 	case ElementType::Caustic: e.size = 0.5f; break;
 	case ElementType::Orbs: e.size = 1.8f; break;
 	default: break;

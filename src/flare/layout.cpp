@@ -1,5 +1,6 @@
 #include "layout.h"
 #include "animate.h"
+#include "lens.h"
 
 #include <algorithm>
 #include <cmath>
@@ -173,7 +174,7 @@ struct Builder {
 			for (size_t k = 0; k < 3; k++) stop[k] *= 1.0f + (c[k] - 1.0f) * amount;
 	}
 
-	// 絞りの形(Iris・Polygon・MultiIris・Orbs)。file があれば画像を代わりに描く
+	// 絞りの形(Iris・Polygon・MultiIris・LensGhosts・Orbs)。file があれば画像を代わりに描く
 	void iris(const Element& e, Instance s, float hx, float hy, float ca, float sa, float gain, uint32_t index) const {
 		const auto& p = e.params;
 		s.dir[0] = ca;
@@ -266,7 +267,7 @@ struct Builder {
 		float x, y;
 		place(e.position, 0, 0, &x, &y);
 		// たくさん並ぶ要素は、1つずつの位置で効かせる
-		const bool pieces = e.type == ElementType::MultiIris || e.type == ElementType::Orbs;
+		const bool pieces = e.type == ElementType::MultiIris || e.type == ElementType::LensGhosts || e.type == ElementType::Orbs;
 		const Boost whole = pieces ? Boost{} : boost(e, x, y);
 		float angle = (e.rotation + f.rotation) * kPi / 180.0f + whole.turn;
 		if (e.align && (vx != 0 || vy != 0)) angle += axis;
@@ -404,6 +405,29 @@ struct Builder {
 				const float k = (1.0f - p[multi_iris::SizeRandom] * random(n, 4)) * b.size;
 				const float turn = angle + b.turn + p[multi_iris::RotationRandom] * random(n, 5) * 2 * kPi;
 				iris(e, s, half * ax * k * stretch, half * ay * k / stretch, std::cos(turn), std::sin(turn), 1.0f - p[multi_iris::BrightRandom] * random(n, 6), n);
+			}
+			break;
+		}
+		case ElementType::LensGhosts: {
+			const float reach = std::sqrt(vx * vx + vy * vy);
+			uint32_t n = 0;
+			Element tinted = e;
+			for (const lens::Ghost& g : lens::solve(lens::settings_of(e, reach / f.unit))) {
+				float ix, iy;
+				place(e.position + lens::ghost_axis(e, g), 0, 0, &ix, &iy);
+				const Boost b = boost(e, ix, iy);
+				const float stretch = std::sqrt(b.stretch), turn = angle + b.turn, radius = half * 2 * g.radius * b.size;
+				tinted.gradient = lens::ghost_gradient(e, g);
+				Instance s = base(tinted, ix, iy, Shape::Iris, b);
+				s.chroma *= lens::ghost_chroma(g);
+				if (g.clip_radius > 0) {
+					// 縁の影の中心を、回す前の要素の座標にする
+					const float lx = -vx / reach * g.clip_center, ly = -vy / reach * g.clip_center, ct = std::cos(turn), st = std::sin(turn);
+					s.q[0] = lx * ct + ly * st;
+					s.q[1] = ly * ct - lx * st;
+					s.q[2] = g.clip_radius;
+				}
+				iris(e, s, radius * ax * stretch, radius * ay / stretch, std::cos(turn), std::sin(turn), g.gain, n++);
 			}
 			break;
 		}
