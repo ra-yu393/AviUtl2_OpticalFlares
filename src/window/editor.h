@@ -80,6 +80,10 @@ private:
 	void drag_to_timeline(const std::string& json);
 	Point3 focused_point(int point) const; // 「3D座標」の光源の、項目の値
 	void set_point(int point, double x, double y, bool done);
+	// プレビューの上の、使っているつまみの並び
+	void knob_bar(const FlareDef& flare);
+	bool knob_slider(int knob, float width);
+	void knob_properties(FlareDef& def);
 	void source_properties();
 	void occlusion_properties();
 	void flicker_properties();

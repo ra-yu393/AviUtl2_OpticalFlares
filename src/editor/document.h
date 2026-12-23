@@ -81,6 +81,7 @@ private:
 	void push(const std::string& label, std::string json);
 	void restore(const Step& s);
 	void fix_selection();
+	void note_selection(); // 元に戻したときのために、今の選択を履歴に書く
 	// この場所に要素を入れて、入れた要素を選ぶ
 	bool insert(int at, std::vector<Element> list, const std::string& label);
 	std::string unused_group_name() const;

@@ -61,7 +61,8 @@ void LoadPanel::start(std::string title, std::vector<Row> rows) {
 		for (size_t r = 0; r < rows_.size(); r++) jobs_.push_back({ r, c });
 }
 
-void LoadPanel::start_flare(const FlareDef& flare, const host::FlareSettings& settings) {
+void LoadPanel::start_flare(const FlareDef& def, const host::FlareSettings& settings) {
+	const FlareDef flare = with_knobs(def, settings.knobs);
 	std::vector<Row> rows(3);
 	rows[0].name = "フレア全体";
 	rows[0].flare = flare;

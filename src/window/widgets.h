@@ -9,6 +9,13 @@
 // 編集ウィンドウの部品
 namespace flare::ui {
 
+// 項目をつまみにつなぐときの相手
+struct RowLinks {
+	std::vector<KnobLink>* links = nullptr;
+	FlareDef* def = nullptr; // つまみの名前と、ほかの使いみち
+	std::string owner;       // 要素の名前。つまみに名前が無いときに使う
+};
+
 // 項目の1行。数値・オン/オフ・選択肢・色のどれか1つ
 struct Row {
 	std::string key;   // コピーと貼り付けで対応を取る名前
@@ -22,6 +29,7 @@ struct Row {
 	bool hidden = false;             // 描かない(まとめてコピー・貼り付けには含める)
 	bool integer = false;
 	const char* unit = "";
+	const RowLinks* links = nullptr; // つまみにつなげる項目だけ
 };
 
 // 項目名を右クリックしたときのコピーと貼り付け
@@ -35,6 +43,10 @@ struct PropertyClipboard {
 
 // 項目名と入力欄を描く。値が変わったら true
 bool draw_row(const Row& row, PropertyClipboard* clip);
+// つまみの呼び方(「A 輪の大きさ」)
+std::string knob_label(const FlareDef& def, int knob);
+// つなぎを外す。使わなくなったつまみは名前も消す
+void unlink_knob(FlareDef* def, std::vector<KnobLink>* links, const std::string& item);
 // まとまりの見出し。開いていれば true
 bool plain_header(const char* label, bool default_open);
 // 項目のまとまりの見出し。右クリックで、まとめてコピー・貼り付け・初期値に戻す。開いていれば true
@@ -44,7 +56,7 @@ bool section_header(const char* label, bool default_open, std::vector<Row>& rows
 bool gradient_editor(std::vector<ColorStop>* stops, int* selected);
 
 //--- 絵のボタン(文字の無いフォントでも出るように、線で描く) ---
-enum class Icon { Eye, Solo, Lock, Play, Stop, Reset, Arrow, Star, Flag };
+enum class Icon { Eye, Solo, Lock, Play, Stop, Reset, Arrow, Star, Flag, Knob, Close };
 bool icon_button(const char* id, Icon icon, bool on, const char* tip, float size);
 void draw_icon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 color, bool on);
 

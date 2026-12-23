@@ -29,6 +29,7 @@ struct Theme {
 	float row_h = 30;                    // 重ね順の1行
 	float label_ratio = 0.40f;           // 項目名の幅の割合
 	float category_w = 132;              // プリセットの分類の列
+	float knob_w = 110;                  // プレビューの上のつまみの幅
 	float handle = 7;                    // プレビューのつまみの半径
 	float gradient_h = 22;
 	float lens_rows = 5;                 // レンズの断面図の高さ(項目の行の数)

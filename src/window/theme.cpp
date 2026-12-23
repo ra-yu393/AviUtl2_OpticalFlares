@@ -81,7 +81,7 @@ void apply_theme(float dpi) {
 	s.ScaleAllSizes(dpi);
 	s.FontScaleDpi = dpi;
 	ImGui::GetStyle() = s;
-	for (float* v : { &t.padding, &t.gap, &t.rounding, &t.splitter, &t.thumb_w, &t.thumb_h, &t.row_h, &t.category_w, &t.handle, &t.gradient_h, &t.min_panel_w, &t.min_panel_h }) *v *= dpi;
+	for (float* v : { &t.padding, &t.gap, &t.rounding, &t.splitter, &t.thumb_w, &t.thumb_h, &t.row_h, &t.category_w, &t.handle, &t.knob_w, &t.gradient_h, &t.min_panel_w, &t.min_panel_h }) *v *= dpi;
 }
 
 void load_font() {

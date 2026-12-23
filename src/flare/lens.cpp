@@ -358,6 +358,18 @@ std::vector<Element> split(const Element& e) {
 		it.chroma = e.chroma * ghost_chroma(g);
 		it.seed = (e.seed + static_cast<uint32_t>(list.size()) * 7919u) % static_cast<uint32_t>(kMaxSeed);
 		it.gradient = ghost_gradient(e, g);
+		// つまみのつなぎも、上と同じ割合に直す。ゴーストの並びの項目は Iris に無いので外す
+		it.links.clear();
+		for (KnobLink l : e.links) {
+			const Slot s = find_slot(it, l.item);
+			if (!s.value) continue;
+			if (l.item == "position") l.to += ghost_axis(e, g);
+			else if (l.item == "size") l.to *= g.radius * 2;
+			else if (l.item == "brightness") l.to *= g.gain;
+			else if (l.item == "chroma") l.to *= ghost_chroma(g);
+			l.to = std::clamp(l.to, s.min, s.max);
+			it.links.push_back(std::move(l));
+		}
 		list.push_back(std::move(it));
 	}
 	return list;

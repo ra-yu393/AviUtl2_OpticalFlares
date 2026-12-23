@@ -17,6 +17,7 @@ inline constexpr const wchar_t* kEvolutionSpeed = L"基本::進行の速さ";
 inline constexpr const wchar_t* kColor = L"基本::色";
 inline constexpr const wchar_t* kColorMode = L"基本::カラーモード";
 inline constexpr const wchar_t* kOutput = L"基本::出力";
+inline constexpr const wchar_t* kKnob[4] = { L"つまみ::A", L"つまみ::B", L"つまみ::C", L"つまみ::D" };
 inline constexpr const wchar_t* kSource = L"光源::種類";
 inline constexpr const wchar_t* kOnly = L"光源::描く光源";
 inline constexpr const wchar_t* kExtraCount = L"光源::追加の数";
