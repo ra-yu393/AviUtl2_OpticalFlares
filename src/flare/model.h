@@ -84,6 +84,15 @@ struct Trigger {
 	std::array<float, 3> color{ 1, 1, 1 }; // sRGB の値。要素の色に掛ける
 };
 
+// つまみ: タイムラインで動かす4つの値。要素の項目をつなぐと、つまみに合わせて変わる
+inline constexpr int kKnobs = 4;
+using KnobValues = std::array<float, kKnobs>; // 0 = つながない値のまま、1 = KnobLink::to
+struct KnobLink {
+	int knob = 0;     // 0〜kKnobs-1(A〜D)
+	std::string item; // find_slot の名前
+	float to = 0;     // つまみが 1 のときの値
+};
+
 struct Element {
 	ElementType type = ElementType::Glow;
 	std::string name;
@@ -113,6 +122,7 @@ struct Element {
 	std::vector<ColorStop> gradient{ ColorStop{} }; // 1〜4色、位置の順
 	std::array<float, kMaxTypeParams> params{};
 	Trigger trigger;
+	std::vector<KnobLink> links; // 同じ項目は1つまで
 };
 
 // 種類の初期値で作る
@@ -131,11 +141,13 @@ struct Global {
 	float contrast = 1.0f;
 	float saturation = 1.0f;
 	float chroma = 0.0f; // レンズ全体の色収差(画面の端ほど強い)
+	std::vector<KnobLink> links;
 };
 
 struct FlareDef {
 	std::string name;
 	std::vector<std::string> tags; // 探すための言葉。見た目には関係しない
+	std::array<std::string, kKnobs> knob_names; // つまみに付けた名前(空なら A〜D だけ)
 	Global global;
 	std::vector<Element> elements;
 };
@@ -150,6 +162,27 @@ template <class T> struct FieldDesc {
 const std::vector<FieldDesc<Element>>& common_fields();
 const std::vector<FieldDesc<Global>>& global_fields();
 const std::vector<FieldDesc<Trigger>>& trigger_fields();
+
+// つまみにつなげる項目(数値だけ。選択肢とシードは入らない)。item は、項目の key か
+// "offset.x" "offset.y" "move.x" "move.y" "params.(種類ごとの項目)" "trigger.(トリガーの項目)"
+struct Slot {
+	float* value = nullptr; // 無ければ nullptr
+	float min = 0, max = 1;
+	bool integer = false;
+	const char* label = "";
+};
+Slot find_slot(Element& e, std::string_view item);
+Slot find_slot(Global& g, std::string_view item);
+// つまみの名前(A〜D)
+inline char knob_letter(int knob) { return static_cast<char>('A' + knob); }
+// どれかの項目が、そのつまみにつながっているか
+bool knob_used(const FlareDef& def, int knob);
+// つまみの値を入れる。つなぎは残す
+void apply_knobs(Element* e, const KnobValues& values);
+FlareDef with_knobs(const FlareDef& def, const KnobValues& values);
+// with_knobs で値が変わるか(変わらなければ、写さずにそのまま描ける)
+bool knobs_matter(const FlareDef& def, const KnobValues& values);
+
 inline constexpr size_t kMaxTags = 16;
 inline constexpr float kMaxSeed = 999999;
 inline constexpr float kMaxOffset = 20; // offset・move の範囲(±)

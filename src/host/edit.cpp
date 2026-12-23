@@ -188,6 +188,11 @@ bool read_focus_values(FocusValues* out) {
 		track(item::kRotation, &s.rotation);
 		track(item::kEvolution, &s.evolution);
 		track(item::kEvolutionSpeed, &s.evolution_speed);
+		for (size_t i = 0; i < s.knobs.size(); i++) {
+			double knob = 0;
+			track(item::kKnob[i], &knob);
+			s.knobs[i] = static_cast<float>(knob / 100);
+		}
 		s.time = (f - lf.start) / c.fps;
 		const std::string color = text(item::kColor);
 		if (color.size() >= 6) {

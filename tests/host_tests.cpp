@@ -380,7 +380,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -415,6 +415,24 @@ int main(int argc, char** argv) {
 	CHECK(pixel(220, 130) > 240); // 光源の場所が明るい
 	CHECK(pixel(639, 359) < 60);
 	CHECK(anchors == 3);
+	CHECK(errors == 0);
+
+	// つまみ: 0 のときは元のまま、動かすとつないだ値まで変わる
+	auto* knob = find_item<FILTER_ITEM_TRACK>(filters[0], L"つまみ::A");
+	const LPCWSTR normal_data = data->value;
+	data->value = LR"({"schema":1,"elements":[{"type":"iris","size":0.1,"brightness":2,"links":[{"knob":"A","item":"size","to":0.5}]}]})";
+	CHECK(filters[0]->func_proc_video(&video));
+	std::printf("  つまみ 0: 中心 %d、離れた所 %d\n", pixel(220, 130), pixel(300, 130));
+	CHECK(pixel(220, 130) > 60 && pixel(300, 130) < 10);
+	const int rim = pixel(262, 130);
+	knob->value = 100;
+	CHECK(filters[0]->func_proc_video(&video) && pixel(300, 130) > 60);
+	knob->value = 40; // 途中の大きさ
+	CHECK(filters[0]->func_proc_video(&video));
+	std::printf("  つまみ 40: 縁の近く %d → %d、離れた所 %d\n", rim, pixel(262, 130), pixel(300, 130));
+	CHECK(pixel(262, 130) > rim + 20 && pixel(300, 130) < 30);
+	knob->value = 0;
+	data->value = normal_data;
 	CHECK(errors == 0);
 
 	// 光源の種類
@@ -662,7 +680,7 @@ int main(int argc, char** argv) {
 	twinkle->value = 0;
 
 	// ほかのオブジェクトの絵を要素に使う。相手にもフレアが付いていて、互いに使い合っていても止まらない
-	const LPCWSTR plain_data = data->value;
+	const LPCWSTR object_data = data->value;
 	data->value = L"{\"schema\":1,\"elements\":[{\"type\":\"image\",\"file\":\"layer:1\"}]}";
 	static int nested = 0;
 	static FILTER_PROC_VIDEO inner = video;
@@ -681,7 +699,7 @@ int main(int argc, char** argv) {
 	CHECK(nested > 0 && nested < 20 && copied == L"layer:1+");
 	std::printf("  オブジェクトの絵: 中 %d、外 %d、呼ばれた回数 %d\n", pixel(320, 180), pixel(320 + 130, 180), nested);
 	CHECK(pixel(320, 180) > 200 && pixel(320 + 130, 180) < pixel(320, 180) / 3);
-	data->value = plain_data;
+	data->value = object_data;
 	video.copy_image_resource = [](LPCWSTR, LPCWSTR src) { copied = src; return copied == L"layer:1+"; };
 	lx->value = -100; ly->value = -50;
 	CHECK(errors == 0);
@@ -859,6 +877,35 @@ int main(int argc, char** argv) {
 	key('Z', true);
 	CHECK(written().elements[0].brightness == before_drag.elements[0].brightness);
 
+	// つまみ: プレビューの上のつまみを動かすと、離したときに設定項目へ書く。フレアのデータは変わらない
+	const auto track = [](const wchar_t* name) { return std::atof(values[name].c_str()); };
+	writes = 0;
+	drag(152, 112, 192, 112);
+	std::printf("  つまみ A: %.1f\n", track(L"つまみ::A"));
+	CHECK(track(L"つまみ::A") > 60 && track(L"つまみ::A") <= 100 && writes == 0);
+	drag(192, 112, 152, 112);
+	CHECK(std::fabs(track(L"つまみ::A")) < 3);
+	// 項目名の右の印から、つまみにつなぐ・「100 のとき」の値を変える・外す
+	const size_t linked_before = written().elements[0].links.size();
+	click(720, 462); // 「明るさ」の印
+	pump(300);
+	click(760, 545); // 4番目の「D」
+	pump(300);
+	flare::FlareDef knobbed = written();
+	CHECK(linked_before == 0 && knobbed.elements[0].links.size() == 1);
+	if (!knobbed.elements[0].links.empty()) {
+		const flare::KnobLink& l = knobbed.elements[0].links[0];
+		std::printf("  つないだ項目: %c %s %.3f 「%s」\n", flare::knob_letter(l.knob), l.item.c_str(), l.to, knobbed.knob_names[static_cast<size_t>(l.knob)].c_str());
+		CHECK(l.knob == 3 && l.item == "brightness" && l.to > knobbed.elements[0].brightness && !knobbed.knob_names[3].empty());
+		drag(840, 490, 900, 490); // 「D が 100 のとき」
+		CHECK(written().elements[0].links[0].to > l.to && written().elements[0].brightness == knobbed.elements[0].brightness);
+	}
+	if (argc > 10) pump(std::atoi(argv[10]) * 1000);
+	click(954, 490); // 「×」
+	CHECK(written().elements[0].links.empty() && written().knob_names[3].empty());
+	for (int i = 0; i < 3; i++) key('Z', true); // つなぐ・値・外す
+	CHECK(flare::save_flare(written()) == flare::save_flare(before_drag));
+
 	// 重ね順のドラッグ: 1番目を3番目の下へ
 	writes = 0;
 	drag(800, 146, 800, 146 + 32 * 2 + 10);
@@ -983,11 +1030,11 @@ int main(int argc, char** argv) {
 	CHECK(errors == 0);
 
 	// 窓から遮蔽を選ぶと、オブジェクトの項目に書く
-	click(700, 523); // 「遮蔽」の見出し
+	click(700, 551); // 「遮蔽」の見出し
 	pump(300);
-	click(860, 551); // 「隠し方」
+	click(860, 579); // 「隠し方」
 	pump(300);
-	click(800, 598); // 2番目の「不透明な所」
+	click(800, 626); // 2番目の「不透明な所」
 	pump(300);
 	CHECK(values[L"遮蔽::隠し方"] == utf8(L"不透明な所"));
 	values.erase(L"遮蔽::隠し方");

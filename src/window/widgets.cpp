@@ -66,6 +66,14 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 col, bool 
 		dl->AddLine(at(-0.6f, -1), at(-0.6f, 1.1f), col, line);
 		dl->AddTriangleFilled(at(-0.6f, -1), at(0.9f, -0.4f), at(-0.6f, 0.25f), col);
 		break;
+	case Icon::Knob:
+		dl->AddCircle(c, r * 0.9f, col, 0, line);
+		dl->AddLine(c, at(0.6f, -0.65f), col, line * 1.5f);
+		break;
+	case Icon::Close:
+		dl->AddLine(at(-0.6f, -0.6f), at(0.6f, 0.6f), col, line);
+		dl->AddLine(at(-0.6f, 0.6f), at(0.6f, -0.6f), col, line);
+		break;
 	case Icon::Arrow:
 		if (on) dl->AddTriangleFilled(at(-0.8f, -0.4f), at(0.8f, -0.4f), at(0, 0.7f), col);
 		else dl->AddTriangleFilled(at(-0.4f, -0.8f), at(-0.4f, 0.8f), at(0.7f, 0), col);
@@ -136,7 +144,72 @@ const char* format_for(const Row& r) {
 	return step > 0 && step < 0.02f ? "%.4f" : r.max > 1000 ? "%.1f" : "%.3f";
 }
 
+// 数値の入力欄。変わったら true
+bool number_input(const char* id, const Row& row, float* value) {
+	float v = *value;
+	const std::string format = std::string(format_for(row)) + row.unit;
+	bool edited;
+	if (row.max - row.min <= 1.0f && !row.integer) {
+		edited = ImGui::SliderFloat(id, &v, row.min, row.max, format.c_str(), ImGuiSliderFlags_AlwaysClamp);
+	} else {
+		// 範囲の広い項目は、今の値に合わせた細かさで動かす(大きい値は速く、小さい値はゆっくり)
+		const float speed = row.integer ? 0.15f + std::fabs(v) * 0.005f : std::max(std::fabs(v), std::max(std::fabs(row.def), 0.05f)) * 0.01f;
+		edited = ImGui::DragFloat(id, &v, row.max >= 360 && row.def == 0 ? 0.5f : speed, row.min, row.max, format.c_str(), ImGuiSliderFlags_AlwaysClamp);
+		if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+	}
+	v = clean(row, v);
+	if (!edited || *value == v) return false;
+	*value = v;
+	return true;
+}
+
+KnobLink* link_of(const Row& row) {
+	if (!row.links) return nullptr;
+	for (KnobLink& l : *row.links->links) if (l.item == row.key) return &l;
+	return nullptr;
+}
+
+// つないだときの、最初の「100 のとき」の値。動きが見えるように、今の値から離す
+float first_target(const Row& row) {
+	const float v = *row.number;
+	float to = row.unit[0] ? v + 90 : std::fabs(v) > 1e-6f ? v * 2 : 0.5f;
+	if (clean(row, to) == clean(row, v)) to = std::fabs(v) > 1e-6f ? v * 0.5f : row.max;
+	return clean(row, to);
+}
+
+bool knob_choices(const Row& row) {
+	const RowLinks& to = *row.links;
+	KnobLink* link = link_of(row);
+	for (int i = 0; i < kKnobs; i++) {
+		const std::string text = knob_label(*to.def, i) + (knob_used(*to.def, i) ? "" : "(空き)");
+		if (!ImGui::MenuItem(text.c_str(), nullptr, link && link->knob == i) || (link && link->knob == i)) continue;
+		const float target = link ? link->to : first_target(row);
+		if (link) unlink_knob(to.def, to.links, row.key);
+		std::string& name = to.def->knob_names[static_cast<size_t>(i)];
+		if (name.empty()) name = to.owner.empty() ? row.label : to.owner + "の" + row.label;
+		to.links->push_back({ i, row.key, target });
+		return true;
+	}
+	ImGui::Separator();
+	if (!ImGui::MenuItem("つながない", nullptr, false, link != nullptr)) return false;
+	unlink_knob(to.def, to.links, row.key);
+	return true;
+}
+
 } // namespace
+
+std::string knob_label(const FlareDef& def, int knob) {
+	const std::string& name = def.knob_names[static_cast<size_t>(knob)];
+	return std::string(1, knob_letter(knob)) + (name.empty() ? "" : " " + name);
+}
+
+void unlink_knob(FlareDef* def, std::vector<KnobLink>* links, const std::string& item) {
+	const auto it = std::find_if(links->begin(), links->end(), [&](const KnobLink& l) { return l.item == item; });
+	if (it == links->end()) return;
+	const int knob = it->knob;
+	links->erase(it);
+	if (!knob_used(*def, knob)) def->knob_names[static_cast<size_t>(knob)].clear();
+}
 
 bool draw_row(const Row& row, PropertyClipboard* clip) {
 	if (row.hidden) return false;
@@ -148,16 +221,32 @@ bool draw_row(const Row& row, PropertyClipboard* clip) {
 	// 項目名。長い名前は「…」で切って、載せたときに全部出す
 	ImGui::InvisibleButton("##label", { label_w, ImGui::GetFrameHeight() });
 	const bool over = ImGui::IsItemHovered();
-	const float text_w = ImGui::CalcTextSize(row.label.c_str()).x, pad = ImGui::GetStyle().FramePadding.y;
+	const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+	// 項目名の右端に、つまみの印を出す。つないでいればいつも、いなければマウスを載せたときだけ
+	const KnobLink* linked = link_of(row);
+	const float mark = row.links && (over || linked) ? ImGui::GetFrameHeight() * 0.8f + 4 : 0.0f;
+	const bool on_mark = over && mark > 0 && ImGui::GetIO().MousePos.x > start.x + label_w - 4 - mark;
+	const float text_w = ImGui::CalcTextSize(row.label.c_str()).x, pad = ImGui::GetStyle().FramePadding.y, room = label_w - 4 - mark;
 	ImDrawList* dl = ImGui::GetWindowDrawList();
-	dl->PushClipRect(start, { start.x + label_w - 4, start.y + ImGui::GetFrameHeight() }, true);
+	dl->PushClipRect(start, { start.x + room, start.y + ImGui::GetFrameHeight() }, true);
 	dl->AddText({ start.x, start.y + pad }, over ? color32(g_theme.text) : color32(mix(g_theme.text, g_theme.text_dim, 0.4f)), row.label.c_str());
 	dl->PopClipRect();
-	if (over && text_w > label_w - 4) ImGui::SetTooltip("%s", row.label.c_str());
+	if (mark > 0) draw_icon(dl, Icon::Knob, { start.x + room + (mark - 4) * 0.5f, start.y + ImGui::GetFrameHeight() * 0.5f }, mark - 4, linked ? color32(g_theme.accent) : color32(g_theme.text_dim, on_mark ? 1.0f : 0.6f), true);
+	if (on_mark) ImGui::SetTooltip("%s", linked ? ("つまみ " + knob_label(*row.links->def, linked->knob)).c_str() : "つまみにつなぐ(タイムラインで動かせるようになる)");
+	else if (over && text_w > room) ImGui::SetTooltip("%s", row.label.c_str());
+	if (on_mark && clicked) ImGui::OpenPopup("##knob");
+	if (row.links && ImGui::BeginPopup("##knob")) {
+		changed |= knob_choices(row);
+		ImGui::EndPopup();
+	}
 	if (ImGui::BeginPopupContextItem("##menu")) {
 		if (ImGui::MenuItem("値をコピー")) { clip->has_value = true; clip->value = row_value(row); }
 		if (ImGui::MenuItem("値を貼り付け", nullptr, false, clip->has_value)) changed |= set_row(row, clip->value);
 		if (ImGui::MenuItem("初期値に戻す")) changed |= set_row(row, row.def);
+		if (row.links && ImGui::BeginMenu("つまみにつなぐ")) {
+			changed |= knob_choices(row);
+			ImGui::EndMenu();
+		}
 		ImGui::EndPopup();
 	}
 
@@ -171,23 +260,28 @@ bool draw_row(const Row& row, PropertyClipboard* clip) {
 	} else if (row.rgb) {
 		changed |= ImGui::ColorEdit3("##value", row.rgb, ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoOptions);
 	} else {
-		float v = *row.number;
-		const std::string format = std::string(format_for(row)) + row.unit;
-		bool edited;
-		if (row.max - row.min <= 1.0f && !row.integer) {
-			edited = ImGui::SliderFloat("##value", &v, row.min, row.max, format.c_str(), ImGuiSliderFlags_AlwaysClamp);
-		} else {
-			// 範囲の広い項目は、今の値に合わせた細かさで動かす(大きい値は速く、小さい値はゆっくり)
-			const float speed = row.integer ? 0.15f + std::fabs(v) * 0.005f : std::max(std::fabs(v), std::max(std::fabs(row.def), 0.05f)) * 0.01f;
-			edited = ImGui::DragFloat("##value", &v, row.max >= 360 && row.def == 0 ? 0.5f : speed, row.min, row.max, format.c_str(), ImGuiSliderFlags_AlwaysClamp);
-			if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-		}
-		if (edited) changed |= set_row(row, v);
-		tooltip("左右にドラッグで変更。ダブルクリックか Ctrl+クリックで数値を入力");
+		changed |= number_input("##value", row, row.number);
+		tooltip(linked ? "つまみが 0 のときの値。左右にドラッグで変更" : "左右にドラッグで変更。ダブルクリックか Ctrl+クリックで数値を入力");
 	}
 	if (std::fabs(row_value(row) - row.def) > 1e-6f) {
 		ImGui::SameLine(width - reset_w + 2);
 		if (icon_button("##reset", Icon::Reset, true, "初期値に戻す", reset_w - 2)) changed |= set_row(row, row.def);
+	}
+	// つないでいれば、つまみが 100 のときの値(メニューで変わったばかりかもしれないので、取り直す)
+	if (KnobLink* link = link_of(row)) {
+		const ImVec2 at = ImGui::GetCursorScreenPos();
+		const std::string text = std::string(1, knob_letter(link->knob)) + " が 100 のとき";
+		dl->AddText({ at.x + g_theme.gap * 2, at.y + pad }, color32(g_theme.accent), text.c_str());
+		ImGui::Dummy({ label_w, ImGui::GetFrameHeight() });
+		ImGui::SameLine(label_w);
+		ImGui::SetNextItemWidth(input_w);
+		changed |= number_input("##to", row, &link->to);
+		tooltip("つまみを 100 にしたときの値。途中はなめらかに変わる");
+		ImGui::SameLine(width - reset_w + 2);
+		if (icon_button("##unlink", Icon::Close, true, "つまみから外す", reset_w - 2)) {
+			unlink_knob(row.links->def, row.links->links, row.key);
+			changed = true;
+		}
 	}
 	ImGui::PopID();
 	return changed;

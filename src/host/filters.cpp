@@ -75,8 +75,8 @@ const std::wstring& default_data() {
 	return s;
 }
 
-constexpr const wchar_t* kGroups[] = { L"基本", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
-enum { GroupBasic, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
+constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
+enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
 
 template <int Group>
 void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
@@ -100,6 +100,13 @@ struct FlareItems {
 	FILTER_ITEM_SELECT color_mode{ item::kColorMode, 0, item::kColorModeList };
 	FILTER_ITEM_SELECT output;
 	FILTER_ITEM_BUTTON reset_basic{ L"基本::初期値に戻す", on_reset<GroupBasic> };
+
+	// フレアのデータの中で項目をつないだときだけ効く。0 でそのまま、100 でつないだ値、マイナスは反対向き
+	FILTER_ITEM_GROUP group_knob{ kGroups[GroupKnob], false };
+	FILTER_ITEM_TRACK knob[kKnobs]{
+		{ item::kKnob[0], 0.0, -100.0, 100.0, 0.01 }, { item::kKnob[1], 0.0, -100.0, 100.0, 0.01 }, { item::kKnob[2], 0.0, -100.0, 100.0, 0.01 }, { item::kKnob[3], 0.0, -100.0, 100.0, 0.01 },
+	};
+	FILTER_ITEM_BUTTON reset_knob{ L"つまみ::初期値に戻す", on_reset<GroupKnob> };
 
 	FILTER_ITEM_GROUP group_source{ kGroups[GroupSource] };
 	FILTER_ITEM_SELECT source{ item::kSource, 0, item::kSourceList };
@@ -267,6 +274,7 @@ struct FlareItems {
 
 	void* items[320] = { // 残りは nullptr
 		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &evolution, &evolution_speed, &color, &color_mode, &output, &reset_basic,
+		&group_knob, &knob[0], &knob[1], &knob[2], &knob[3], &reset_knob,
 		&group_source, &source, &light_z, &facing_x, &facing_y, &extra_count,
 		&extra[0].x, &extra[0].y, &extra[0].z, &extra[0].brightness, &extra[1].x, &extra[1].y, &extra[1].z, &extra[1].brightness, &extra[2].x, &extra[2].y, &extra[2].z, &extra[2].brightness, &extra[3].x, &extra[3].y, &extra[3].z, &extra[3].brightness, &extra[4].x, &extra[4].y, &extra[4].z, &extra[4].brightness,
 		&layer, &offset_x, &offset_y, &delay, &smooth, &object_size, &object_alpha,
@@ -627,6 +635,7 @@ FlareSettings settings_from(const FlareItems& it) {
 	q.soft = ratio(it.occlusion_soft);
 	q.depth = it.occlusion_depth.value;
 	s.flicker = { static_cast<FlickerKind>(it.flicker.value), static_cast<float>(it.flicker_speed.value), ratio(it.flicker_amount), ratio(it.flicker_size), ratio(it.flicker_irregular), it.flicker_each.value, static_cast<uint32_t>(it.flicker_seed.value) };
+	for (size_t i = 0; i < s.knobs.size(); i++) s.knobs[i] = static_cast<float>(it.knob[i].value / 100.0);
 	s.twinkle = it.twinkle.value;
 	s.twinkle_speed = it.twinkle_speed.value;
 	return s;
@@ -687,7 +696,8 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 
 	FlareSettings settings = settings_from(it);
 	settings.time = video->object->time;
-	const FlarePtr flare = g_cache.get(it.data.value);
+	FlarePtr flare = g_cache.get(it.data.value);
+	if (knobs_matter(*flare, settings.knobs)) flare = std::make_shared<const FlareDef>(with_knobs(*flare, settings.knobs));
 	const PinnedPlane plane = is_object && it.pinned.value ? pin_to_screen(video) : PinnedPlane{};
 	capture_background(video, tex, is_object);
 	LayerImages layers;

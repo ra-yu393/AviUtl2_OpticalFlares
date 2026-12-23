@@ -109,6 +109,7 @@ struct FlareSettings {
 	LightOptions source;
 	OcclusionOptions occlusion;
 	FlickerParams flicker;
+	KnobValues knobs{};                        // つまみ A〜D。1 = 項目で 100
 	double twinkle = 0, twinkle_speed = 3;     // きらめきの量(0〜100)と、1秒あたりに変わる回数
 	std::optional<std::vector<LightSource>> lights; // 決まった光源(中心からのずれ)。無ければ light_x, light_y の1つ
 };

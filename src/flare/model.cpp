@@ -245,6 +245,74 @@ const std::vector<FieldDesc<Global>>& global_fields() {
 	return list;
 }
 
+//---------------------------------------------------------------------
+// つまみ
+//---------------------------------------------------------------------
+namespace {
+
+template <class T, class U> Slot slot_of(const std::vector<FieldDesc<T>>& fields, U& owner, std::string_view key) {
+	for (const auto& d : fields) if (key == d.key) return { &(owner.*(d.field)), d.min, d.max, false, d.label };
+	return {};
+}
+
+bool take_prefix(std::string_view* s, std::string_view prefix) {
+	if (s->substr(0, prefix.size()) != prefix) return false;
+	s->remove_prefix(prefix.size());
+	return true;
+}
+
+template <class T> void turn(T& owner, const KnobValues& values) {
+	for (const KnobLink& l : owner.links) {
+		if (l.knob < 0 || l.knob >= kKnobs) continue;
+		const float k = values[static_cast<size_t>(l.knob)];
+		const Slot s = find_slot(owner, l.item);
+		if (!s.value || k == 0) continue;
+		const float v = std::clamp(*s.value + (l.to - *s.value) * k, s.min, s.max);
+		*s.value = s.integer ? std::round(v) : v;
+	}
+}
+
+template <class F> bool any_link(const FlareDef& def, F f) {
+	if (std::any_of(def.global.links.begin(), def.global.links.end(), f)) return true;
+	return std::any_of(def.elements.begin(), def.elements.end(), [&](const Element& e) { return std::any_of(e.links.begin(), e.links.end(), f); });
+}
+
+} // namespace
+
+Slot find_slot(Element& e, std::string_view item) {
+	if (take_prefix(&item, "params.")) {
+		const auto& params = type_desc(e.type).params;
+		for (size_t i = 0; i < params.size(); i++) if (item == params[i].key && !params[i].choices) return { &e.params[i], params[i].min, params[i].max, params[i].integer, params[i].label };
+		return {};
+	}
+	if (take_prefix(&item, "trigger.")) return slot_of(trigger_fields(), e.trigger, item);
+	if (item == "offset.x") return { &e.offset[0], -kMaxOffset, kMaxOffset, false, "ずれ X" };
+	if (item == "offset.y") return { &e.offset[1], -kMaxOffset, kMaxOffset, false, "ずれ Y" };
+	if (item == "move.x") return { &e.move[0], -kMaxOffset, kMaxOffset, false, "移動の倍率 X" };
+	if (item == "move.y") return { &e.move[1], -kMaxOffset, kMaxOffset, false, "移動の倍率 Y" };
+	return slot_of(common_fields(), e, item);
+}
+
+Slot find_slot(Global& g, std::string_view item) { return slot_of(global_fields(), g, item); }
+
+bool knob_used(const FlareDef& def, int knob) {
+	return any_link(def, [&](const KnobLink& l) { return l.knob == knob; });
+}
+
+bool knobs_matter(const FlareDef& def, const KnobValues& values) {
+	if (std::all_of(values.begin(), values.end(), [](float v) { return v == 0; })) return false;
+	return any_link(def, [&](const KnobLink& l) { return l.knob >= 0 && l.knob < kKnobs && values[static_cast<size_t>(l.knob)] != 0; });
+}
+
+void apply_knobs(Element* e, const KnobValues& values) { turn(*e, values); }
+
+FlareDef with_knobs(const FlareDef& def, const KnobValues& values) {
+	FlareDef out = def;
+	turn(out.global, values);
+	for (Element& e : out.elements) turn(e, values);
+	return out;
+}
+
 namespace {
 
 using json::Value;
@@ -350,6 +418,36 @@ void read_trigger(const Value& v, const std::string& where, Reader& rd, Trigger*
 	*out = t;
 }
 
+// つなげる項目があるかは owner で確かめるので、owner の種類が決まってから呼ぶ
+template <class T> void read_links(const Value& v, const std::string& where, Reader& rd, T* owner) {
+	if (!v.is_array()) { rd.fix(where + "(配列ではない)"); return; }
+	for (const Value& item : v.items()) {
+		const Value *knob = item.is_object() ? item.find("knob") : nullptr, *name = item.is_object() ? item.find("item") : nullptr, *to = item.is_object() ? item.find("to") : nullptr;
+		if (!knob || !knob->is_string() || !name || !name->is_string() || !to) { rd.fix(where + "({\"knob\", \"item\", \"to\"} ではない)"); continue; }
+		KnobLink l;
+		l.knob = knob->string().size() == 1 ? knob->string()[0] - 'A' : -1;
+		l.item = name->string();
+		const Slot s = find_slot(*owner, l.item);
+		if (l.knob < 0 || l.knob >= kKnobs || !s.value) { rd.skip(where + "(この版に無い " + knob->string() + " " + l.item + ")"); continue; }
+		l.to = *s.value;
+		rd.number(*to, where + "." + l.item, s.min, s.max, &l.to);
+		if (std::any_of(owner->links.begin(), owner->links.end(), [&](const KnobLink& o) { return o.item == l.item; })) { rd.fix(where + "(同じ項目が2つ: " + l.item + ")"); continue; }
+		owner->links.push_back(std::move(l));
+	}
+}
+
+Value links_value(const std::vector<KnobLink>& links) {
+	Value list = Value::array();
+	for (const KnobLink& l : links) {
+		Value v = Value::object();
+		v.set("knob", std::string(1, knob_letter(l.knob)));
+		v.set("item", l.item);
+		v.set("to", static_cast<double>(l.to));
+		list.push(std::move(v));
+	}
+	return list;
+}
+
 bool read_element(const Value& v, const std::string& where, Reader& rd, Element* out) {
 	if (!v.is_object()) { rd.skip(where + "(要素の形ではない)"); return false; }
 	const Value* t = v.find("type");
@@ -381,6 +479,7 @@ bool read_element(const Value& v, const std::string& where, Reader& rd, Element*
 		else if (key == "move") rd.pair(val, w, -kMaxOffset, kMaxOffset, &e.move);
 		else if (key == "gradient") read_gradient(val, w, rd, &e.gradient);
 		else if (key == "trigger") read_trigger(val, w, rd, &e.trigger);
+		else if (key == "links") read_links(val, w, rd, &e);
 		else if (key == "seed") {
 			float s = 1;
 			rd.number(val, w, 0, kMaxSeed, &s);
@@ -438,9 +537,14 @@ LoadReport load_flare(std::string_view text, FlareDef* out) {
 				if (!text.empty() && def.tags.size() < kMaxTags) def.tags.push_back(std::move(text));
 			}
 		}
+		else if (key == "knob_names") {
+			if (!val.is_array()) { rd.fix(key); continue; }
+			for (size_t i = 0; i < val.items().size() && i < def.knob_names.size(); i++) rd.text(val.items()[i], key, &def.knob_names[i]);
+		}
 		else if (key == "global") {
 			if (!val.is_object()) { rd.fix(key); continue; }
 			for (const auto& [gk, gv] : val.members()) {
+				if (gk == "links") { read_links(gv, "global.links", rd, &def.global); continue; }
 				const auto& fields = global_fields();
 				const auto it = std::find_if(fields.begin(), fields.end(), [&](const FieldDesc<Global>& d) { return gk == d.key; });
 				if (it == fields.end()) rd.skip("global." + gk);
@@ -470,8 +574,14 @@ std::string save_flare(const FlareDef& def) {
 		for (const std::string& t : def.tags) tags.push(t);
 		root.set("tags", std::move(tags));
 	}
+	if (std::any_of(def.knob_names.begin(), def.knob_names.end(), [](const std::string& s) { return !s.empty(); })) {
+		Value names = Value::array();
+		for (const std::string& s : def.knob_names) names.push(s);
+		root.set("knob_names", std::move(names));
+	}
 	Value global = Value::object();
 	for (const auto& d : global_fields()) global.set(d.key, static_cast<double>(def.global.*(d.field)));
+	if (!def.global.links.empty()) global.set("links", links_value(def.global.links));
 	root.set("global", std::move(global));
 	Value list = Value::array();
 	const Element base; // 初期値のままの項目は書かない(データを短くする)
@@ -526,6 +636,7 @@ std::string save_flare(const FlareDef& def) {
 			if (t.color != base.trigger.color) trigger.set("color", color_text(t.color));
 			v.set("trigger", std::move(trigger));
 		}
+		if (!e.links.empty()) v.set("links", links_value(e.links));
 		list.push(std::move(v));
 	}
 	root.set("elements", std::move(list));

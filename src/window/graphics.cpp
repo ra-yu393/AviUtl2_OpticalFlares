@@ -140,8 +140,11 @@ bool Canvas::render(const View& view, int w, int h) {
 		finish.output = OutputMode::OverSource;
 	}
 	const float zoom = static_cast<float>(w) / static_cast<float>(std::max(view.scene_w, 1));
+	FlareDef turned;
+	const bool knobs = knobs_matter(*view.flare, view.settings.knobs);
+	if (knobs) turned = with_knobs(*view.flare, view.settings.knobs);
 	renderer_.timer().begin(gfx_.ctx.Get());
-	const bool ok = renderer_.render(gfx_.ctx.Get(), tex_.Get(), *view.flare,
+	const bool ok = renderer_.render(gfx_.ctx.Get(), tex_.Get(), knobs ? turned : *view.flare,
 		host::make_frame(view.settings, view.scene_w, view.scene_h, w, h, zoom), finish, host::media_source(), nullptr);
 	renderer_.timer().end(gfx_.ctx.Get());
 	renderer_.timer().collect(gfx_.ctx.Get());

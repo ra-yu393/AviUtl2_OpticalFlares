@@ -297,6 +297,11 @@ static void test_document() {
 	CHECK(doc.commit("大きさ") && !doc.can_redo() && !doc.commit("大きさ"));
 	CHECK(doc.json() == save_flare(doc.flare()));
 
+	// 値の変更を元に戻しても、選んでいる要素は変わらない
+	doc.select(3);
+	doc.edit().elements[3].size = 1.5f;
+	CHECK(doc.commit("大きさ") && doc.undo() && doc.current() == 3 && doc.redo() && doc.current() == 3);
+
 	// 上限
 	for (int i = 0; i < 300; i++) doc.add(make_element(ElementType::Ring));
 	CHECK(doc.flare().elements.size() == kMaxElements);
@@ -1040,7 +1045,95 @@ static void test_lens() {
 	for (uint32_t seed = 0; seed < 30; seed++) CHECK(editor::make_variation(d, 1, seed).elements[0].params[lens_ghosts::Lens] == 3);
 }
 
+// つまみ: 項目をつないで、まとめて動かす
+static void test_knobs() {
+	FlareDef d;
+	const char* json = R"({"schema":1,"knob_names":["広がり","","数"],"global":{"brightness":2,"links":[{"knob":"B","item":"brightness","to":4}]},"elements":[
+{"type":"glint","size":1,"rotation":10,"offset":[0.5,0],"params":{"count":10},"trigger":{"type":"border","width":1},"links":[
+{"knob":"A","item":"size","to":3},{"knob":"A","item":"rotation","to":100},{"knob":"C","item":"params.count","to":21},{"knob":"B","item":"offset.x","to":-0.5},{"knob":"D","item":"trigger.width","to":3}]},
+{"type":"ring","size":0.5}]})";
+	const LoadReport r = load_flare(json, &d);
+	CHECK(r.ok && r.skipped == 0 && r.fixed == 0);
+	CHECK(d.knob_names[0] == "広がり" && d.knob_names[2] == "数" && d.elements[0].links.size() == 5 && d.global.links.size() == 1);
+	CHECK(knob_used(d, 0) && knob_used(d, 1) && knob_used(d, 3));
+
+	// 0 のままなら、何も変わらない。1 でつないだ値、途中はその間、マイナスは反対向き。範囲は超えない
+	CHECK(!knobs_matter(d, {}) && save_flare(with_knobs(d, {})) == save_flare(d));
+	FlareDef t = with_knobs(d, { 1, 1, 1, 1 });
+	const Element& e = t.elements[0];
+	CHECK_NEAR(e.size, 3, 1e-6); CHECK_NEAR(e.rotation, 100, 1e-4); CHECK(e.params[glint::Count] == 21);
+	CHECK_NEAR(e.offset[0], -0.5, 1e-6); CHECK_NEAR(e.trigger.width, 3, 1e-6); CHECK_NEAR(t.global.brightness, 4, 1e-6);
+	CHECK(t.elements[1].size == 0.5f && e.links.size() == 5);
+	t = with_knobs(d, { 0.25f, 0, 0.5f, 0 });
+	CHECK_NEAR(t.elements[0].size, 1.5, 1e-6);
+	CHECK(t.elements[0].params[glint::Count] == 16); // 本数は整数にそろえる(15.5)
+	CHECK(t.global.brightness == 2 && t.elements[0].offset[0] == 0.5f);
+	t = with_knobs(d, { -1, 0, 0, 0 });
+	CHECK(t.elements[0].size == 0); // 1 - 2 = -1 は範囲の外
+	CHECK_NEAR(t.elements[0].rotation, -80, 1e-4);
+	Element one = d.elements[0];
+	apply_knobs(&one, { 1, 0, 0, 0 });
+	CHECK_NEAR(one.size, 3, 1e-6);
+	d.elements[1].links = { { 3, "size", 1 } };
+	CHECK(knobs_matter(d, { 0, 0, 0, 0.1f }));
+
+	// 保存して読み直しても同じ
+	FlareDef again;
+	const LoadReport rr = load_flare(save_flare(d), &again);
+	CHECK(rr.ok && rr.fixed == 0 && rr.skipped == 0 && save_flare(again) == save_flare(d));
+
+	// すべての項目につなげる。選択肢・知らない項目・重なり・知らないつまみは飛ばす
+	for (int i = 0; i < static_cast<int>(ElementType::Count); i++) {
+		Element any = make_element(static_cast<ElementType>(i));
+		for (const auto& p : type_desc(any.type).params) CHECK((find_slot(any, std::string("params.") + p.key).value != nullptr) == (p.choices == nullptr));
+		for (const auto& f : common_fields()) CHECK(find_slot(any, f.key).value == &(any.*(f.field)));
+		for (const char* bad : { "", "params.", "params.none", "seed", "trigger.color", "offset", "offset.z" }) CHECK(!find_slot(any, bad).value);
+	}
+	const LoadReport b = load_flare(R"({"knob_names":[1,"x","","","",""],"elements":[{"type":"lens_ghosts","links":[{"knob":"A","item":"params.lens","to":2},{"knob":"E","item":"size","to":2},{"knob":"","item":"size","to":2},
+{"knob":"A","item":"size","to":99},{"knob":"B","item":"size","to":2},{"item":"size"},5]},{"type":"glow","links":{"a":1}}]})", &again);
+	CHECK(b.ok && b.skipped == 3 && b.fixed == 6);
+	CHECK(again.elements[0].links.size() == 1 && again.elements[0].links[0].to == 20 && again.knob_names[1] == "x");
+
+	// 編集: 使っていないつまみの名前は、足した要素からもらう
+	editor::Document doc;
+	doc.reset(d);
+	doc.select(0);
+	const FlareDef part = doc.selected_flare("部品");
+	CHECK(part.knob_names[0] == "広がり");
+	doc.reset(FlareDef{});
+	CHECK(doc.append(part, "足す") && doc.flare().knob_names[0] == "広がり" && doc.flare().elements[0].links.size() == 5);
+	FlareDef other = part;
+	other.knob_names[0] = "別の名前";
+	CHECK(doc.append(other, "足す") && doc.flare().knob_names[0] == "広がり");
+
+	// Lens Ghosts を分けても、大きさのつまみは同じように効く
+	Element ghosts = make_element(ElementType::LensGhosts);
+	ghosts.links = { { 0, "size", 2 }, { 0, "brightness", 0.6f }, { 1, "params.stop", 2 }, { 1, "params.fill", 1 } };
+	Element big = ghosts;
+	apply_knobs(&big, { 1, 0, 0, 0 });
+	const std::vector<Element> small_parts = lens::split(ghosts), big_parts = lens::split(big);
+	CHECK(!small_parts.empty() && small_parts.size() == big_parts.size());
+	for (size_t i = 0; i < std::min(small_parts.size(), big_parts.size()); i++) {
+		Element p = small_parts[i];
+		CHECK(p.links.size() == 3);
+		apply_knobs(&p, { 1, 0, 0, 0 });
+		CHECK_NEAR(p.size, big_parts[i].size, 1e-4);
+		CHECK_NEAR(p.brightness, big_parts[i].brightness, 1e-4);
+	}
+
+	// 同梱のプリセット: つないだつまみには名前がある
+	int with = 0;
+	for (const auto& p : builtin_presets()) {
+		FlareDef f;
+		load_flare(p.json, &f);
+		for (int i = 0; i < kKnobs; i++) CHECK(knob_used(f, i) == !f.knob_names[static_cast<size_t>(i)].empty());
+		with += knob_used(f, 0);
+	}
+	CHECK(with >= 10);
+}
+
 int main() {
+	test_knobs();
 	test_lens();
 	test_flicker();
 	test_twinkle_layout();

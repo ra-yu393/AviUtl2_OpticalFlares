@@ -594,6 +594,7 @@ void Editor::preview_panel() {
 	std::snprintf(info, sizeof(info), ms < 0 ? "" : host_ms < 0 ? "GPU %.2fms" : "GPU %.2fms / 本体 %.2fms", ms, host_ms);
 	same_line_if_fits(ImGui::CalcTextSize(info).x);
 	ImGui::TextDisabled("%s", info);
+	knob_bar(shown_flare());
 
 	const ImVec2 area = ImGui::GetContentRegionAvail(), origin = ImGui::GetCursorScreenPos();
 	if (area.x < 8 || area.y < 8) return;
@@ -644,8 +645,15 @@ void Editor::preview_panel() {
 		set_point(drag_point_, (mouse.x - (a.x + b.x) * 0.5) / z, (mouse.y - (a.y + b.y) * 0.5) / z, !down);
 		if (!down) drag_point_ = -1;
 	}
-	if (const Element* e = doc_.current_element(); e && show_trigger_ && e->trigger.type != TriggerType::None && !trying_ && !show_compare_) {
-		trigger_overlay(*e, a, b, light, center, static_cast<float>(std::min(view.scene_w, view.scene_h)) * z);
+	// 選んでいる要素の、つまみを入れた今の値
+	Element now;
+	const bool chosen = doc_.current_element() != nullptr;
+	if (chosen) {
+		now = *doc_.current_element();
+		apply_knobs(&now, s.knobs);
+	}
+	if (chosen && show_trigger_ && now.trigger.type != TriggerType::None && !trying_ && !show_compare_) {
+		trigger_overlay(now, a, b, light, center, static_cast<float>(std::min(view.scene_w, view.scene_h)) * z);
 	}
 	// 光軸とつまみ。マウスを載せているときだけ出して、見た目の確認のじゃまをしない
 	if (ImGui::IsItemHovered() || drag_point_ >= 0) {
@@ -671,7 +679,8 @@ void Editor::preview_panel() {
 		}
 		dl->AddCircleFilled(center, g_theme.handle * 0.55f, IM_COL32(0, 0, 0, 160));
 		dl->AddCircle(center, g_theme.handle * 0.55f, color32(g_theme.text), 0, 1.5f);
-		if (const Element* e = has_light ? doc_.current_element() : nullptr) {
+		if (chosen && has_light) {
+			const Element* e = &now;
 			// 選んでいる要素の、光軸上の位置(おもな光源のもの)
 			const float unit = static_cast<float>(std::min(view.scene_w, view.scene_h)) * z;
 			const ImVec2 p(light.x + (center.x - light.x) * e->position * e->move[0] + e->offset[0] * unit, light.y + (center.y - light.y) * e->position * e->move[1] + e->offset[1] * unit);
@@ -686,6 +695,90 @@ void Editor::preview_panel() {
 		dl->AddRectFilled({ at.x - 3, at.y - 2 }, { at.x + ImGui::CalcTextSize(note.c_str()).x + 3, at.y + ImGui::GetTextLineHeight() + 2 }, IM_COL32(0, 0, 0, 170), g_theme.rounding);
 		dl->AddText(at, color32(g_theme.accent), note.c_str());
 	}
+}
+
+// つまみの値。オブジェクトを選んでいれば、離したときに設定項目へ書く
+bool Editor::knob_slider(int knob, float width) {
+	float v = focus_.settings.knobs[static_cast<size_t>(knob)] * 100;
+	ImGui::PushID(knob);
+	ImGui::SetNextItemWidth(width);
+	const bool edited = ImGui::SliderFloat("##knob", &v, -100, 100, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	if (edited) focus_.settings.knobs[static_cast<size_t>(knob)] = v / 100;
+	if (ImGui::IsItemDeactivatedAfterEdit() && linked_) defer([knob, v] { host::write_focus_track(host::item::kKnob[knob], v); });
+	ImGui::PopID();
+	return edited;
+}
+
+void Editor::knob_bar(const FlareDef& flare) {
+	bool first = true;
+	for (int i = 0; i < kKnobs; i++) {
+		if (!knob_used(flare, i)) continue;
+		const std::string label = knob_label(flare, i);
+		const float text_w = std::min(ImGui::CalcTextSize(label.c_str()).x, g_theme.knob_w * 1.3f), gap = ImGui::GetStyle().ItemSpacing.x;
+		if (!first) same_line_if_fits(text_w + gap + g_theme.knob_w);
+		first = false;
+		// 長い名前は切って、載せたときに全部出す
+		const ImVec2 p = ImGui::GetCursorScreenPos();
+		ImGui::PushClipRect(p, { p.x + text_w, p.y + ImGui::GetFrameHeight() }, true);
+		ImGui::GetWindowDrawList()->AddText({ p.x, p.y + ImGui::GetStyle().FramePadding.y }, color32(g_theme.accent), label.c_str());
+		ImGui::PopClipRect();
+		ImGui::Dummy({ text_w, ImGui::GetFrameHeight() });
+		tooltip(label.c_str());
+		ImGui::SameLine();
+		knob_slider(i, g_theme.knob_w);
+		tooltip(linked_ ? "つまみの値。設定項目の「つまみ」と同じで、キーフレームはそちらで付ける" : "つまみの値。ここでは試すだけ。フレアのオブジェクトを選ぶと、設定項目と同じ値になる");
+	}
+}
+
+// 4つのつまみの名前・値・つながっている項目
+void Editor::knob_properties(FlareDef& def) {
+	bool any = false;
+	for (int i = 0; i < kKnobs; i++) any = any || knob_used(def, i);
+	if (!plain_header("つまみ", any)) return;
+	ImGui::PushID("knobs");
+	item_note("要素の値を、タイムラインのトラックバーで動かします。項目名の右端の印を押して、つまみにつなぎます。");
+	ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, { 0, 0.5f });
+	for (int i = 0; i < kKnobs; i++) {
+		if (!knob_used(def, i)) continue;
+		ImGui::PushID(i);
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextColored(color(g_theme.accent), "%c", knob_letter(i));
+		ImGui::SameLine();
+		char name[256];
+		std::string& saved = def.knob_names[static_cast<size_t>(i)];
+		std::snprintf(name, sizeof(name), "%s", saved.c_str());
+		const float w = ImGui::GetContentRegionAvail().x;
+		ImGui::SetNextItemWidth(w * 0.55f);
+		if (ImGui::InputTextWithHint("##name", "つまみの名前", name, sizeof(name))) { saved = name; changed("つまみの名前の変更"); }
+		ImGui::SameLine();
+		knob_slider(i, -1);
+		std::function<void()> action; // 一覧を描き終わってから行う
+		int row = 0;
+		const auto list = [&](std::vector<KnobLink>& links, const std::string& owner, int index, bool locked, auto& target) {
+			for (const KnobLink& l : links) {
+				if (l.knob != i) continue;
+				const Slot s = find_slot(target, l.item);
+				if (!s.value) continue;
+				char text[320];
+				std::snprintf(text, sizeof(text), s.integer ? "%s: %s  %.0f → %.0f" : "%s: %s  %.3g → %.3g", owner.c_str(), s.label, *s.value, l.to);
+				ImGui::PushID(row++);
+				const float size = ImGui::GetFrameHeight();
+				if (ImGui::Selectable(text, false, 0, { std::max(ImGui::GetContentRegionAvail().x - size, 20.0f), size }) && index >= 0) action = [this, index] { doc_.select(index); };
+				ImGui::SameLine();
+				ImGui::BeginDisabled(locked);
+				if (icon_button("##unlink", Icon::Close, true, "つまみから外す", size - 2)) action = [this, &def, &links, item = l.item] { unlink_knob(&def, &links, item); changed("つまみから外す"); };
+				ImGui::EndDisabled();
+				ImGui::PopID();
+			}
+		};
+		list(def.global.links, "全体", -1, false, def.global);
+		for (size_t k = 0; k < def.elements.size(); k++) list(def.elements[k].links, def.elements[k].name, static_cast<int>(k), def.elements[k].locked, def.elements[k]);
+		ImGui::PopID();
+		if (action) action();
+	}
+	ImGui::PopStyleVar();
+	ImGui::PopID();
+	ImGui::Spacing();
 }
 
 // 選んでいる要素のトリガーの範囲を赤く塗る。測る点(要素か光源)が赤い所に入ると効く
@@ -1011,6 +1104,10 @@ void Editor::stack_rows() {
 				draw_icon(dl, Icon::Flag, { x + icon * 0.35f, pos.y + h * 0.5f }, icon * 0.8f, color32(g_theme.trigger, dim ? 0.5f : 1.0f), true);
 				x += icon * 0.7f;
 			}
+			if (!e.links.empty()) {
+				draw_icon(dl, Icon::Knob, { x + icon * 0.35f, pos.y + h * 0.5f }, icon * 0.8f, color32(g_theme.accent, dim ? 0.5f : 1.0f), true);
+				x += icon * 0.8f;
+			}
 			const float type_w = ImGui::CalcTextSize(desc.label).x, name_w = ImGui::CalcTextSize(e.name.c_str()).x;
 			const bool show_type = e.name != desc.label && x + name_w + gap * 2 + type_w < right;
 			dl->PushClipRect({ x, pos.y }, { right, pos.y + h }, true);
@@ -1050,12 +1147,14 @@ void Editor::global_properties() {
 	ImGui::SetNextItemWidth(-1);
 	if (ImGui::InputTextWithHint("##name", "フレアの名前", name, sizeof(name))) { def.name = name; changed("名前の変更"); }
 
+	if (linked_) source_properties();
+	knob_properties(def);
 	if (linked_) {
-		source_properties();
 		occlusion_properties();
 		flicker_properties();
 	}
 	const Global base;
+	const RowLinks links{ &def.global.links, &def, "" };
 	const auto rows_of = [&](std::initializer_list<float Global::*> fields) {
 		std::vector<Row> rows;
 		for (const auto& d : global_fields()) {
@@ -1067,6 +1166,7 @@ void Editor::global_properties() {
 			r.def = base.*(d.field);
 			r.min = d.min;
 			r.max = d.max;
+			r.links = &links;
 			rows.push_back(r);
 		}
 		return rows;
@@ -1332,9 +1432,11 @@ void Editor::element_properties(Element& e) {
 		r.def = def ? 1.0f : 0.0f;
 		rows.push_back(r);
 	};
+	const RowLinks links{ &e.links, &doc_.edit(), e.name };
 	// extra は、行のほかに描くもの(変わったら true)
 	const auto section = [&](const char* label, bool open, std::vector<Row> rows, std::vector<ColorStop>* gradient = nullptr, const std::function<bool()>& extra = nullptr) {
 		bool edited = false;
+		for (Row& r : rows) if (r.number && find_slot(e, r.key).value) r.links = &links;
 		if (section_header(label, open, rows, gradient, &clip_, &edited)) {
 			ImGui::PushID(label);
 			if (extra && extra()) edited = true;

@@ -38,7 +38,8 @@ bool Document::commit(const std::string& label) {
 
 bool Document::replace(FlareDef def, const std::string& label) {
 	def_ = std::move(def);
-	select(def_.elements.empty() ? kGlobal : 0);
+	selection_.clear();
+	current_ = def_.elements.empty() ? kGlobal : 0;
 	return commit(label);
 }
 
@@ -77,10 +78,17 @@ void Document::fix_selection() {
 	else selection_.insert(current_);
 }
 
+void Document::note_selection() {
+	if (history_.empty()) return;
+	history_[at_].selection = selection_;
+	history_[at_].current = current_;
+}
+
 void Document::select(int index) {
 	selection_.clear();
 	current_ = index;
 	fix_selection();
+	note_selection();
 }
 
 void Document::toggle(int index) {
@@ -92,6 +100,7 @@ void Document::toggle(int index) {
 		if (current_ == index) current_ = selection_.empty() ? kGlobal : *selection_.rbegin();
 	}
 	fix_selection();
+	note_selection();
 }
 
 void Document::select_range(int index) {
@@ -99,6 +108,7 @@ void Document::select_range(int index) {
 	if (index < 0 || index >= count()) return;
 	selection_.clear();
 	for (int i = std::min(current_, index); i <= std::max(current_, index); i++) selection_.insert(i);
+	note_selection();
 }
 
 void Document::group_range(int index, int* first, int* last) const {
@@ -116,12 +126,14 @@ void Document::select_group(int index) {
 	group_range(index, &first, &last);
 	select(first);
 	for (int i = first; i <= last; i++) selection_.insert(i);
+	note_selection();
 }
 
 void Document::select_all() {
 	if (count() == 0) return;
 	if (current_ < 0) current_ = 0;
 	for (int i = 0; i < count(); i++) selection_.insert(i);
+	note_selection();
 }
 
 //---------------------------------------------------------------------
@@ -145,7 +157,11 @@ bool Document::add(Element e) {
 	return insert(count(), { std::move(e) }, label);
 }
 
-bool Document::append(const FlareDef& def, const std::string& label) { return insert(count(), def.elements, label); }
+bool Document::append(const FlareDef& def, const std::string& label) {
+	// まだ使っていないつまみなら、名前も一緒にもらう
+	for (int i = 0; i < kKnobs; i++) if (!knob_used(def_, i) && knob_used(def, i)) def_.knob_names[static_cast<size_t>(i)] = def.knob_names[static_cast<size_t>(i)];
+	return insert(count(), def.elements, label);
+}
 
 bool Document::remove_selected() {
 	std::vector<Element> rest;
@@ -264,6 +280,7 @@ FlareDef Document::selected_flare(const std::string& name) const {
 	FlareDef out;
 	out.name = name;
 	for (int i : selection_) out.elements.push_back(def_.elements[static_cast<size_t>(i)]);
+	for (int i = 0; i < kKnobs; i++) if (knob_used(out, i)) out.knob_names[static_cast<size_t>(i)] = def_.knob_names[static_cast<size_t>(i)];
 	return out;
 }
 
