@@ -64,6 +64,7 @@ bool Editor::init(const Graphics& gfx, HWND hwnd, HINSTANCE inst, UINT backgroun
 		InvalidateRect(g_popout_target->hwnd_, nullptr, FALSE); // この窓も描き直す
 	};
 	if (!canvas_.init(gfx) || !thumbs_.init(gfx)) return false;
+	load_.init(gfx);
 	browser_.init(&thumbs_, hwnd, [this](std::function<void()> f) { defer(std::move(f)); });
 	return true;
 }
@@ -73,6 +74,7 @@ void Editor::release() {
 	popout_.close();
 	canvas_.release();
 	thumbs_.release();
+	load_.release();
 	gfx_ = Graphics{};
 }
 
@@ -766,6 +768,7 @@ void Editor::browser_action(const BrowserAction& a) {
 }
 
 void Editor::browser_panel() {
+	load_.run(); // ほかのタブを見ていても進める
 	if (!ImGui::BeginTabBar("##tabs")) return;
 	if (ImGui::BeginTabItem("レンズ要素")) {
 		browser_action(browser_.elements());
@@ -788,6 +791,10 @@ void Editor::browser_panel() {
 		if (log_scroll_) ImGui::SetScrollHereY(1.0f);
 		log_scroll_ = false;
 		ImGui::EndChild();
+		ImGui::EndTabItem();
+	}
+	if (ImGui::BeginTabItem("重さ")) {
+		load_.draw(doc_.flare(), focus_.settings);
 		ImGui::EndTabItem();
 	}
 	ImGui::EndTabBar();

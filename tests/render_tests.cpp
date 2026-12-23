@@ -9,6 +9,7 @@
 #include "flare/lens.h"
 #include "flare/presets.h"
 #include "gpu/flare_renderer.h"
+#include "gpu/gpu_meter.h"
 #include "gpu/grid_sampler.h"
 #include "gpu/state_guard.h"
 
@@ -326,6 +327,154 @@ void test_paths() {
 	std::printf("  合成の方式: %ls / %ls  差 %.4f\n", p1, p2, max_diff(a, b));
 	CHECK(std::wstring(p1) == L"CS/UAV(unorm)" && std::wstring(p2) == L"PS/RTV");
 	CHECK(max_diff(a, b) <= 1.01f / 255);
+}
+
+// 大きく描いた画像から、まん中の w x h を切り出す
+Image crop(const Image& a, int w, int h) {
+	Image im;
+	im.w = w; im.h = h;
+	const int left = (a.w - w) / 2, top = (a.h - h) / 2;
+	for (int y = 0; y < h; y++) for (int x = 0; x < w * 4; x++) im.px.push_back(a.px[static_cast<size_t>((y + top) * a.w + left) * 4 + static_cast<size_t>(x)]);
+	return im;
+}
+
+// レンズ全体の色収差: 画面の端でも、画面の外まで描いたときと同じ色になる(端に色の帯が出ない)
+void test_chroma_edge() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	FlareDef d = single(ElementType::Shimmer);
+	d.elements[0].size = 4;
+	d.elements[0].brightness = 0.5f;
+	for (float chroma : { 0.1f, 1.0f }) {
+		d.global.chroma = chroma;
+		for (Quality q : { Quality::Standard, Quality::Light }) {
+			fin.quality = q;
+			const Image small = draw(320, 180, d, frame_for(320, 180, 0.05f, 0.5f), fin);
+			FrameParams f = frame_for(320, 180, 0.05f, 0.5f);
+			for (int k = 0; k < 2; k++) { f.light[k] += 60; f.center[k] += 60; }
+			const float diff = max_diff(small, crop(draw(440, 300, d, f, fin), 320, 180));
+			std::printf("  色収差 %.1f の画面の端: 外まで描いたときとの差 %.4f\n", chroma, diff);
+			CHECK(diff < 0.01f);
+		}
+	}
+	// 大きくずれても、細い線が何本にも分かれない(なめらかにした値とのずれを見る)
+	d = single(ElementType::Ring);
+	d.elements[0].size = 1.6f;
+	d.elements[0].position = 1;
+	d.elements[0].params[ring::Thickness] = d.elements[0].params[ring::SoftIn] = d.elements[0].params[ring::SoftOut] = 0;
+	d.global.chroma = 0.4f;
+	fin.quality = Quality::Standard;
+	const Image im = draw(1280, 720, d, frame_for(1280, 720), fin);
+	float top = 0, wave = 0;
+	for (int x = 640; x < 1280; x++) top = std::max(top, im.at(x, 360)[1]);
+	for (int x = 648; x < 1272; x++) {
+		float mean = 0;
+		for (int k = -6; k <= 6; k++) mean += im.at(x + k, 360)[1] * (k == -6 || k == 6 ? 0.5f : 1.0f) / 12;
+		if (mean > top * 0.3f) wave = std::max(wave, std::fabs(im.at(x, 360)[1] - mean));
+	}
+	std::printf("  色収差で広がった細い輪: 明るさ %.3f、むら %.3f\n", top, wave);
+	CHECK(top > 0.1f && wave < 0.05f);
+}
+
+// 細い線や小さい光が少しずつ動いても、全体の明るさがゆれない
+void test_flicker() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	struct Case { ElementType type; float size; } cases[] = {
+		{ ElementType::Streak, 0.6f }, { ElementType::Glint, 0.3f }, { ElementType::Glow, 0.02f }, { ElementType::Glint, 0.03f }, { ElementType::Iris, 0.02f }, { ElementType::Caustic, 0.02f },
+	};
+	for (Quality q : { Quality::Standard, Quality::Light }) for (const Case& c : cases) {
+		FlareDef d = single(c.type);
+		d.elements[0].size = c.size;
+		d.elements[0].brightness = 0.6f;
+		fin.quality = q;
+		double lo = 1e30, hi = 0;
+		for (int i = 0; i < 9; i++) {
+			FrameParams f = frame_for(320, 180, 0.5f, 0.5f);
+			f.light[0] += static_cast<float>(i) * 0.125f;
+			f.light[1] += static_cast<float>(i) * 0.09f;
+			const Image im = draw(320, 180, d, f, fin);
+			double sum = 0;
+			for (size_t k = 1; k < im.px.size(); k += 4) sum += srgb_to_linear(im.px[k]);
+			lo = std::min(lo, sum);
+			hi = std::max(hi, sum);
+		}
+		std::printf("  %s %.2f(%s): 明るさのゆれ %.2f%%\n", type_desc(c.type).label, c.size, q == Quality::Light ? "軽い" : "標準", (hi - lo) / hi * 100);
+		CHECK(hi > 0 && (hi - lo) / hi < (q == Quality::Light ? 0.03 : 0.01));
+	}
+}
+
+// 「軽い」は、細かい所が少しやわらかくなるだけで、光の量と位置は変わらない
+void test_quality() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.bloom = 0.15f;
+	for (const auto& [w, h] : { std::pair{ 640, 360 }, std::pair{ 641, 359 } }) for (size_t i : { size_t(0), size_t(10), size_t(30) }) {
+		FrameParams f = frame_for(w, h);
+		LightSource l;
+		l.x = f.light[0]; l.y = f.light[1];
+		f.lights = std::vector<LightSource>{ l };
+		fin.quality = Quality::Standard;
+		const Image a = draw(w, h, preset(i), f, fin);
+		fin.quality = Quality::Light;
+		const Image b = draw(w, h, preset(i), f, fin);
+		double sum = 0, total = 0;
+		for (size_t k = 0; k < a.px.size(); k++) if (k % 4 != 3) { sum += std::fabs(a.px[k] - b.px[k]); total += a.px[k]; }
+		std::printf("  軽く描いたときの差 %dx%d %s: 明るさの %.2f%%\n", w, h, builtin_presets()[i].name.c_str(), sum / total * 100);
+		CHECK(sum / total < 0.03);
+	}
+}
+
+// レンズの汚れは、焼いておいた模様を使っても、その場で計算したときと同じ
+void test_baked_dirt() {
+	FinishParams fin;
+	fin.dither = false;
+	FlareDef d = single(ElementType::LensTexture);
+	d.elements[0].brightness = 1.5f;
+	for (int k = 0; k < 2; k++) {
+		if (k == 1) {
+			d.global.chroma = 0.5f; // 画面の外の分だけずれた所に焼く
+			Element e = d.elements[0];
+			e.seed = 77;
+			for (int i = 0; i < 5; i++) { e.seed++; d.elements.push_back(e); } // 取っておける数より多い
+		}
+		const FrameParams f = frame_for(320, 180);
+		const Image first = draw(320, 180, d, f, fin); // 1回目はその場で計算
+		draw(320, 180, d, frame_for(320, 180, 0.7f, 0.6f), fin); // 光を動かして焼く
+		const float diff = max_diff(first, draw(320, 180, d, f, fin));
+		std::printf("  焼いた模様との差(%zu 枚): %.4f\n", d.elements.size(), diff);
+		CHECK(diff < 1.0f / 255 && first.at(96, 54)[0] > 0);
+	}
+}
+
+// 大きさの違う画像へ交互に描いても、1つずつ描いたときと同じ
+void test_sizes() {
+	FinishParams fin;
+	fin.dither = false;
+	fin.bloom = 0.3f;
+	const std::pair<int, int> sizes[] = { { 320, 180 }, { 100, 200 }, { 64, 64 }, { 200, 100 }, { 333, 77 }, { 16, 9 } };
+	std::vector<Image> first;
+	for (int turn = 0; turn < 3; turn++) for (size_t i = 0; i < std::size(sizes); i++) {
+		const auto [w, h] = sizes[i];
+		const float fill[4] = { 0.1f, 0.2f, 0.1f * static_cast<float>(i), 1 };
+		fin.output = i % 2 ? OutputMode::OverSource : OutputMode::Black;
+		const Image im = draw(w, h, preset(0), frame_for(w, h), fin, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind, fill);
+		if (turn == 0) first.push_back(im);
+		else CHECK(max_diff(first[i], im) == 0);
+	}
+}
+
+// 重さの計測は、待って正の値を返す。描けなければ負の値
+void test_meter() {
+	GpuMeter meter;
+	CHECK(meter.measure(ctx.Get(), [] { return true; }, 1) < 0); // 準備の前
+	CHECK(meter.init(dev.Get()));
+	auto t = texture(256, 256, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind);
+	const double ms = meter.measure(ctx.Get(), [&] { return renderer.render(ctx.Get(), t.Get(), preset(0), frame_for(256, 256), FinishParams{}, nullptr, nullptr); }, 20);
+	std::printf("  256x256 の重さ: %.3f ms\n", ms);
+	CHECK(ms > 0 && meter.measure(ctx.Get(), [] { return false; }, 1) < 0);
 }
 
 // 計算の色空間を変えても、色かぶりや壊れた値が出ない
@@ -710,6 +859,12 @@ int main(int argc, char** argv) {
 	test_two_lights();
 	test_bloom();
 	test_paths();
+	test_chroma_edge();
+	test_flicker();
+	test_quality();
+	test_baked_dirt();
+	test_sizes();
+	test_meter();
 	test_spaces();
 	test_extremes();
 	test_screen();

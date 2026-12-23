@@ -76,6 +76,7 @@ inline constexpr const wchar_t* kToneMap = L"仕上げ::トーンマッピング
 inline constexpr const wchar_t* kBloom = L"仕上げ::ブルーム強さ";
 inline constexpr const wchar_t* kBloomRadius = L"仕上げ::ブルーム広がり";
 inline constexpr const wchar_t* kDither = L"仕上げ::ディザ";
+inline constexpr const wchar_t* kQuality = L"仕上げ::品質";
 inline constexpr const wchar_t* kInputSpace = L"色空間::入力";
 inline constexpr const wchar_t* kWorkSpace = L"色空間::計算";
 inline constexpr const wchar_t* kData = L"フレア::データ";
@@ -97,6 +98,8 @@ inline FILTER_ITEM_SELECT::ITEM kObjectOutputList[] = { { L"黒背景", 0 }, { L
 inline FILTER_ITEM_SELECT::ITEM kFilterOutputList[] = { { L"元画像に合成", 2 }, { L"光のみ(透明)", 1 }, { L"光のみ(黒背景)", 0 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kToneMapList[] = { { L"なし", 0 }, { L"ソフト", 1 }, { L"フィルミック", 2 }, { L"シネマ", 3 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kInputSpaceList[] = { { L"sRGB", 0 }, { L"Rec.709 (ガンマ 2.4)", 1 }, { L"Display P3", 2 }, { L"Rec.2020 (ガンマ 2.4)", 3 }, { nullptr, 0 } };
+// 番号は filters.cpp の quality_of と同じ
+inline FILTER_ITEM_SELECT::ITEM kQualityList[] = { { L"標準", 0 }, { L"編集中だけ軽く", 1 }, { L"いつも軽く", 2 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kWorkSpaceList[] = { { L"入力と同じ", 0 }, { L"Rec.2020 (リニア)", 1 }, { L"ACEScg (リニア)", 2 }, { nullptr, 0 } };
 
 } // namespace flare::host::item

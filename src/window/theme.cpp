@@ -62,7 +62,7 @@ void apply_theme(float dpi) {
 	c[ImGuiCol_HeaderActive] = color(t.accent, 0.30f);
 	c[ImGuiCol_Separator] = color(t.separator);
 	c[ImGuiCol_SeparatorHovered] = c[ImGuiCol_SeparatorActive] = color(t.accent, 0.6f);
-	c[ImGuiCol_CheckMark] = color(t.accent);
+	c[ImGuiCol_CheckMark] = c[ImGuiCol_PlotHistogram] = color(t.accent);
 	c[ImGuiCol_SliderGrab] = color(t.accent, 0.75f);
 	c[ImGuiCol_SliderGrabActive] = color(t.accent);
 	c[ImGuiCol_ScrollbarBg] = color(t.background, 0.0f);
