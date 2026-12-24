@@ -62,7 +62,7 @@ std::function<void()> render_scene;
 int framebuffer_reads = 0;
 
 // にせもののタイムライン: オブジェクトは1つだけ
-int object_storage = 0;
+int object_storage = 0, song = 0; // song は、レイヤー7 に置いた曲(ファイルの2秒目から)
 OBJECT_HANDLE fake_object() { return reinterpret_cast<OBJECT_HANDLE>(&object_storage); }
 std::map<std::wstring, std::string> values;
 std::string last_alias;
@@ -88,9 +88,10 @@ void fill_edit() {
 		}
 		return fake_object();
 	};
-	edit.count_object_effect = [](OBJECT_HANDLE, LPCWSTR n) { return wcscmp(n, FLARE_OBJECT_NAME) == 0 ? 1 : 0; };
-	edit.get_object_layer_frame = [](OBJECT_HANDLE o) { return OBJECT_LAYER_FRAME{ o == edit.find_object(0, 0) ? 0 : o == edit.find_object(1, 0) ? 1 : 2, 0, 100 }; };
-	edit.get_object_item_value = [](OBJECT_HANDLE, LPCWSTR, LPCWSTR item) -> LPCSTR {
+	edit.count_object_effect = [](OBJECT_HANDLE o, LPCWSTR n) { return wcscmp(n, o == &song ? L"音声ファイル" : FLARE_OBJECT_NAME) == 0 ? 1 : 0; };
+	edit.get_object_layer_frame = [](OBJECT_HANDLE o) { return o == &song ? OBJECT_LAYER_FRAME{ 6, 0, 299 } : OBJECT_LAYER_FRAME{ o == edit.find_object(0, 0) ? 0 : o == edit.find_object(1, 0) ? 1 : 2, 0, 100 }; };
+	edit.get_object_item_value = [](OBJECT_HANDLE o, LPCWSTR, LPCWSTR item) -> LPCSTR {
+		if (o == &song) return !wcscmp(item, L"ファイル") ? "C:\\song.wav" : !wcscmp(item, L"再生位置") ? "2.000,10.000,再生範囲,0" : !wcscmp(item, L"トラック") || !wcscmp(item, L"ループ再生") ? "0" : nullptr;
 		const auto it = values.find(item);
 		if (it == values.end()) return nullptr;
 		returned = it->second;
@@ -106,20 +107,32 @@ void fill_edit() {
 	edit.get_focus_object = []() -> OBJECT_HANDLE { return focused ? fake_object() : nullptr; };
 	edit.set_focus_object = [](OBJECT_HANDLE) { focused = true; listeners[EVENT_TYPE::CHANGE_FOCUS_OBJECT](nullptr); };
 	// レイヤー1 に「街の動画」、レイヤー2 に名前の無い図形
-	edit.find_object = [](int l, int) -> OBJECT_HANDLE { static int others[2]; return l < 2 ? &others[l] : l == 2 ? fake_object() : nullptr; };
+	edit.find_object = [](int l, int f) -> OBJECT_HANDLE { static int others[2]; return l < 2 ? &others[l] : l == 2 ? fake_object() : l == 6 && f < 300 ? &song : nullptr; };
 	edit.get_object_name = [](OBJECT_HANDLE o) -> LPCWSTR { return o == edit.find_object(0, 0) ? L"街の動画" : nullptr; };
 	edit.find_effect = [](OBJECT_HANDLE o, LPCWSTR) -> EFFECT_HANDLE { return o; };
 	edit.get_effect_name = [](EFFECT_HANDLE) -> LPCWSTR { return L"図形"; };
 	edit.get_mouse_layer_frame = [](int* l, int* f) { *l = 1; *f = 10; return true; };
 	edit.pos_to_layer_frame = [](int, int, int* l, int* f) { *l = 1; *f = 10; return true; };
 	edit.get_focus_object_section = []() { return 0; };
-	edit.get_object_track_value = [](OBJECT_HANDLE, LPCWSTR, LPCWSTR item, double, double* v) {
+	edit.get_object_track_value = [](OBJECT_HANDLE o, LPCWSTR, LPCWSTR item, double, double* v) {
+		if (o == &song) { *v = 100; return !wcscmp(item, L"再生速度"); }
 		const auto it = values.find(item);
 		if (it == values.end()) return false;
 		*v = std::atof(it->second.c_str());
 		return true;
 	};
 	edit.get_object_track_info = [](OBJECT_HANDLE, LPCWSTR, LPCWSTR, TRACK_INFO* t, int) { *t = TRACK_INFO{}; t->param_num = 1; return true; };
+}
+
+// 曲: 60Hz の音が、1秒ごとに 0.1 秒ずつ鳴る
+bool song_info(LPCWSTR file, AUDIO_INFO* a, int) { *a = { 10, 441000, 1, 44100, 2 }; return wcsstr(file, L"song.wav") != nullptr; }
+int song_data(LPCWSTR, int, int64_t start, int count, float* left, float* right) {
+	int n = 0;
+	for (; n < count && start + n < 441000; n++) {
+		const double t = static_cast<double>(start + n) / 44100;
+		left[n] = right[n] = static_cast<float>(t - std::floor(t) < 0.1 ? 0.7 * std::sin(2 * 3.14159265 * 60 * t) : 0);
+	}
+	return n;
 }
 
 EDIT_HANDLE handle;
@@ -172,6 +185,8 @@ CACHE_FILE_IMAGE fake_frame(bool ok, uint32_t color) {
 	return { { [](void*) { released++; }, px }, ok ? px : nullptr, 8, 8, 8 * 4, INPUT_PIXEL_FORMAT::RGBA };
 }
 void fill_cache() {
+	cache.get_audio_file_info = song_info;
+	cache.get_audio_file_data = song_data;
 	cache.get_video_file_info = [](LPCWSTR file, VIDEO_INFO* v, int) {
 		if (!wcsstr(file, L"v.mp4")) return false;
 		*v = { 2.0, 60, 1, 8, 8, 30, 1 };
@@ -380,7 +395,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -434,6 +449,64 @@ int main(int argc, char** argv) {
 	knob->value = 0;
 	data->value = normal_data;
 	CHECK(errors == 0);
+
+	// リズムと音: タイムラインのグリッドと、レイヤー7 の曲に合わせて明るくなる
+	{
+		static int grids;
+		edit.get_grid_bpm_list = [](BPM_INFO* list, int num, int) { grids++; if (list && num > 0) list[0] = { 120, 4, 0, 0.1f }; return 1; };
+		scene.rate = 30; scene.scale = 1;
+		video.edit = &edit;
+		data->value = LR"({"schema":1,"elements":[{"type":"iris","size":0.3,"brightness":0.02,"links":[{"knob":"A","item":"size","to":1}]}]})";
+		const auto shot = [&](double t, int x = 220) { object.time = t; object.frame = static_cast<int>(t * 30 + 0.5); CHECK(filters[0]->func_proc_video(&video)); return pixel(x, 130); };
+		const int normal = shot(3 / 30.0);
+		CHECK(grids == 0); // 使わないときは調べない
+		auto* rhythm = find_item<FILTER_ITEM_SELECT>(filters[0], L"リズム::動き");
+		rhythm->value = 1;
+		const int on = shot(3 / 30.0), off = shot(17 / 30.0), next = shot(18 / 30.0);
+		std::printf("  リズム: なし %d、拍 %d、次の拍の直前 %d、次の拍 %d\n", normal, on, off, next);
+		CHECK(on > normal + 8 && std::abs(off - normal) <= 3 && next == on && grids > 0);
+		find_item<FILTER_ITEM_TRACK>(filters[0], L"リズム::明るさ")->value = 0;
+		auto* to_knob = find_item<FILTER_ITEM_TRACK>(filters[0], L"リズム::つまみA");
+		const int outside = shot(3 / 30.0, 340);
+		to_knob->value = 100;
+		CHECK(outside < 5 && shot(3 / 30.0, 340) > normal / 2 && shot(17 / 30.0, 340) < 5); // つまみで大きさが変わる
+		to_knob->value = 0;
+		find_item<FILTER_ITEM_TRACK>(filters[0], L"リズム::明るさ")->value = 100;
+		// 光源を順番に: 2つの光源が、1拍ごとに入れ替わる
+		auto* two = find_item<FILTER_ITEM_SELECT>(filters[0], L"光源::追加の数");
+		auto* chain = find_item<FILTER_ITEM_CHECK>(filters[0], L"リズム::光源を順番に光らせる");
+		auto* tail = find_item<FILTER_ITEM_TRACK>(filters[0], L"リズム::光る長さ");
+		auto *x2 = find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::X2"), *y2 = find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::Y2");
+		two->value = 1; x2->value = 150; y2->value = -50; chain->value = true; tail->value = 0;
+		const int a1 = shot(3 / 30.0), b1 = pixel(470, 130), a2 = shot(18 / 30.0), b2 = pixel(470, 130);
+		std::printf("  順番: 1拍目 %d・%d、2拍目 %d・%d\n", a1, b1, a2, b2);
+		CHECK(a1 > b1 + 10 && b2 > a2 + 10 && std::abs(a1 - b2) <= 3);
+		two->value = 0; x2->value = 300; y2->value = -200; chain->value = false; tail->value = 50;
+		rhythm->value = 0;
+
+		auto* sound = find_item<FILTER_ITEM_SELECT>(filters[0], L"音::聞く音");
+		sound->value = 1;
+		const int loud = shot(2.0), quiet = shot(2.8);
+		std::printf("  音: 鳴っているとき %d、静かなとき %d\n", loud, quiet);
+		CHECK(loud > normal + 8 && std::abs(quiet - normal) <= 3);
+		find_item<FILTER_ITEM_SELECT>(filters[0], L"音::音域")->value = 3; // 高い音は鳴っていない
+		CHECK(std::abs(shot(2.0) - normal) <= 3);
+		find_item<FILTER_ITEM_SELECT>(filters[0], L"音::音域")->value = 1;
+		CHECK(shot(2.0) > normal + 8);
+		find_item<FILTER_ITEM_TRACK>(filters[0], L"音::レイヤー")->value = 5; // 音声の無いレイヤー
+		CHECK(shot(2.0) == normal);
+		find_item<FILTER_ITEM_TRACK>(filters[0], L"音::レイヤー")->value = 7;
+		CHECK(shot(2.0) > normal + 8);
+		sound->value = 2;
+		CHECK(shot(2.0) == normal); // ファイルを選んでいない
+		find_item<FILTER_ITEM_FILE>(filters[0], L"音::ファイル")->value = L"C:\\song.wav";
+		CHECK(shot(2.0) > normal + 8 && std::abs(shot(2.8) - normal) <= 3);
+		sound->value = 0;
+		object.time = 0; object.frame = 0;
+		video.edit = nullptr;
+		data->value = normal_data;
+		CHECK(errors == 0);
+	}
 
 	// 光源の種類
 	auto* source = find_item<FILTER_ITEM_SELECT>(filters[0], L"光源::種類");
@@ -799,6 +872,11 @@ int main(int argc, char** argv) {
 	reset->callback2(&edit, fake_object(), FLARE_OBJECT_NAME, L"基本::初期値に戻す");
 	CHECK(values[L"基本::光源X"] == "-300.00" && values[L"基本::色"] == "ffffff" && values[L"基本::出力"] == utf8(L"黒背景"));
 	CHECK(!values.count(L"仕上げ::ディザ"));
+	// 反応の範囲を自動で決める: 曲の大きさ(0.7 の正弦波は -6 dB)に合わせる
+	values[L"音::聞く音"] = utf8(L"タイムラインの音声");
+	find_item<FILTER_ITEM_BUTTON>(filters[0], L"音::反応の範囲を自動で決める")->callback2(&edit, fake_object(), FLARE_OBJECT_NAME, L"");
+	std::printf("  反応の範囲: %s〜%s dB\n", values[L"音::反応の始まり(dB)"].c_str(), values[L"音::反応の最大(dB)"].c_str());
+	CHECK(std::fabs(std::atof(values[L"音::反応の最大(dB)"].c_str()) + 6) < 1.1 && std::atof(values[L"音::反応の始まり(dB)"].c_str()) <= -11);
 	find_item<FILTER_ITEM_BUTTON>(filters[0], L"診断::設定をログに出す")->callback2(&edit, fake_object(), FLARE_OBJECT_NAME, L"");
 	values.clear();
 
@@ -1038,6 +1116,20 @@ int main(int argc, char** argv) {
 	pump(300);
 	CHECK(values[L"遮蔽::隠し方"] == utf8(L"不透明な所"));
 	values.erase(L"遮蔽::隠し方");
+
+	// 窓からリズムを選ぶと、オブジェクトの項目に書く
+	click(700, 551); // 「遮蔽」を閉じる
+	pump(300);
+	click(700, 607); // 「リズム」の見出し
+	pump(300);
+	click(860, 635); // 「動き」
+	pump(300);
+	click(800, 685); // 2番目の「拍で光る」
+	pump(300);
+	CHECK(values[L"リズム::動き"] == utf8(L"拍で光る"));
+	values.erase(L"リズム::動き");
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
 
 	// ほかのオブジェクトの絵を使う要素: 本体が描いたときの写しを、窓のプレビューでも使う
 	const std::string before_layer = values[L"フレア::データ"];

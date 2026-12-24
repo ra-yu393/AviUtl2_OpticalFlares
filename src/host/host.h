@@ -1,12 +1,15 @@
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "../flare/animate.h"
 #include "../flare/camera.h"
+#include "../flare/react.h"
+#include "../flare/sound.h"
 #include "../gpu/flare_renderer.h"
 
 struct CACHE_HANDLE;
@@ -15,6 +18,7 @@ struct FILTER_PROC_VIDEO;
 struct HOST_APP_TABLE;
 struct EDIT_HANDLE;
 struct EDIT_SECTION;
+typedef void* OBJECT_HANDLE;
 
 namespace flare::host {
 
@@ -96,6 +100,24 @@ struct OcclusionOptions {
 	bool depth = true;     // 3D の光源は、手前にあるものだけに隠れる
 };
 
+// 曲のテンポに合わせて動かす
+struct RhythmOptions {
+	RhythmParams params;
+	double bpm = 0;                      // 0 ならタイムラインのグリッド(BPM)に合わせる
+	Response to;
+	std::vector<TempoSection> sections;  // 決まったテンポ
+};
+// 音の大きさに合わせて動かす。値は items.h の kSoundList と同じ
+enum class SoundFrom : int { None = 0, Timeline, File };
+struct SoundOptions {
+	SoundFrom from = SoundFrom::None;
+	int layer = 0;                       // 1 から数えたレイヤー。0 なら自動
+	std::string file;                    // UTF-8
+	SoundParams params;
+	Response to;
+	std::vector<SoundClip> clips;        // 決まった音声。空なら、鳴っているものが無い
+};
+
 // オブジェクトの項目の値(位置はシーンのピクセル、中心からのずれ)
 struct FlareSettings {
 	double light_x = -300, light_y = -200, light_z = 0; // light_z は種類が「3D座標」のときだけ使う
@@ -105,16 +127,35 @@ struct FlareSettings {
 	bool colorize = false;
 	double evolution = 0, evolution_speed = 0; // 100 で模様が1回入れ替わる。速さは1秒あたり
 	double time = 0;                           // オブジェクトの先頭からの秒
+	double scene_start = 0;                    // シーンの先頭から、オブジェクトの先頭までの秒
+	double frame_time = 1 / 60.0;              // 1フレームの秒
 	FinishParams finish;
 	LightOptions source;
 	OcclusionOptions occlusion;
 	FlickerParams flicker;
+	RhythmOptions rhythm;
+	SoundOptions sound;
 	KnobValues knobs{};                        // つまみ A〜D。1 = 項目で 100
 	double twinkle = 0, twinkle_speed = 3;     // きらめきの量(0〜100)と、1秒あたりに変わる回数
 	std::optional<std::vector<LightSource>> lights; // 決まった光源(中心からのずれ)。無ければ light_x, light_y の1つ
 };
+// 曲と音に合わせて、明るさ・大きさ・つまみを変えた値。描く前に一度だけ通す
+FlareSettings reacted(FlareSettings settings);
 // width x height の画像に描くときの値。zoom は縮小プレビュー用の倍率
 FrameParams make_frame(const FlareSettings& s, int width, int height, int out_width, int out_height, float zoom);
+
+//--- 曲と音(audio.cpp) ---
+// シーンの秒で now に使うテンポと音声を、タイムラインから探して settings に入れる。
+// ahead は、now より先の何秒分の音声まで探すか
+void find_tempo_and_sound(EDIT_SECTION* edit, FlareSettings* settings, double now, double ahead);
+// 今の音の大きさ(dB)と反応 0〜1。編集ウィンドウに出す
+struct SoundMeter { float db = Loudness::kSilence, level = 0; };
+SoundMeter measure_sound(const FlareSettings& settings);
+// object の長さの間に鳴る音に合わせて、「反応の始まり」と「反応の最大」を書く
+bool fit_sound_items(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect);
+bool fit_focus_sound();
+// 音のファイルを本体のキャッシュから読む(media_cache.cpp)
+SoundReader* sound_reader();
 
 //--- 窓から行う編集(メインスレッドから呼ぶ) ---
 
@@ -168,6 +209,8 @@ struct FocusValues {
 	std::string json;
 };
 bool read_focus_values(FocusValues* out);
+// 項目の値のうち、リズムと音の分。track と text は、項目の名前から値を読む関数
+void read_reaction(FlareSettings* settings, const std::function<void(const wchar_t*, double*)>& track, const std::function<std::string(const wchar_t*)>& text);
 // プレビューの上で動かせる点。Extra + n は足した光源の n 番目
 enum FocusPoint : int { PointLight = 0, PointCenter, PointOffset, PointExtra };
 // z は「3D座標」の光源だけ

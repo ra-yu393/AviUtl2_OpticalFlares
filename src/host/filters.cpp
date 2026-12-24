@@ -75,12 +75,13 @@ const std::wstring& default_data() {
 	return s;
 }
 
-constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
-enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
+constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
+enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupRhythm, GroupSound, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
 
 template <int Group>
 void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
 void on_dump(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
+void on_fit_sound(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR) { fit_sound_items(edit, object, effect); }
 
 // メディアオブジェクトとフィルタ効果で同じ並びの項目を持つ
 struct FlareItems {
@@ -173,6 +174,38 @@ struct FlareItems {
 	FILTER_ITEM_TRACK twinkle_speed{ item::kTwinkleSpeed, 3.0, 0.0, 60.0, 0.01, L"止める", 0.3 };
 	FILTER_ITEM_BUTTON reset_flicker{ L"ちらつき::初期値に戻す", on_reset<GroupFlicker> };
 
+	// 強さが最大のときに足す量。明るさと大きさは 100 で2倍、つまみは 100 で「100 のとき」の値
+	struct ResponseItems {
+		FILTER_ITEM_TRACK brightness, scale, knob[kKnobs];
+		static ResponseItems make(LPCWSTR brightness, LPCWSTR scale, const wchar_t* const (&k)[4]) {
+			return { { brightness, 100.0, -100.0, 1000.0, 0.1, L"変えない", 0.3 }, { scale, 0.0, -100.0, 1000.0, 0.1, L"変えない", 0.3 },
+				{ { k[0], 0.0, -100.0, 100.0, 0.1, L"変えない" }, { k[1], 0.0, -100.0, 100.0, 0.1, L"変えない" }, { k[2], 0.0, -100.0, 100.0, 0.1, L"変えない" }, { k[3], 0.0, -100.0, 100.0, 0.1, L"変えない" } } };
+		}
+	};
+	FILTER_ITEM_GROUP group_rhythm{ kGroups[GroupRhythm], false };
+	FILTER_ITEM_SELECT rhythm{ item::kRhythm, 0, item::kRhythmList };
+	FILTER_ITEM_SELECT rhythm_step{ item::kRhythmStep, 4, item::kRhythmStepList };
+	FILTER_ITEM_TRACK rhythm_bpm{ item::kRhythmBpm, 0.0, 0.0, 999.0, 0.01, L"グリッドに合わせる", 0.3 };
+	FILTER_ITEM_TRACK rhythm_shift{ item::kRhythmShift, 0.0, -100.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_TRACK rhythm_tail{ item::kRhythmTail, 50.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK rhythm_accent{ item::kRhythmAccent, 0.0, 0.0, 100.0, 0.1, L"なし" };
+	FILTER_ITEM_CHECK rhythm_chain{ item::kRhythmChain, false };
+	ResponseItems rhythm_to = ResponseItems::make(item::kRhythmBrightness, item::kRhythmScale, item::kRhythmKnob);
+	FILTER_ITEM_BUTTON reset_rhythm{ L"リズム::初期値に戻す", on_reset<GroupRhythm> };
+
+	FILTER_ITEM_GROUP group_sound{ kGroups[GroupSound], false };
+	FILTER_ITEM_SELECT sound{ item::kSound, 0, item::kSoundList };
+	FILTER_ITEM_TRACK sound_layer{ item::kSoundLayer, 0.0, 0.0, 1000.0, 1.0, L"自動", 0.1 };
+	FILTER_ITEM_FILE sound_file{ item::kSoundFile, L"", L"音声・動画 (*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.mp4;*.mov;*.avi;*.mkv)\0*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.mp4;*.mov;*.avi;*.mkv\0すべてのファイル (*.*)\0*.*\0" };
+	FILTER_ITEM_SELECT sound_band{ item::kSoundBand, 0, item::kSoundBandList };
+	FILTER_ITEM_TRACK sound_low{ item::kSoundLow, -30.0, -80.0, 0.0, 0.1 };
+	FILTER_ITEM_TRACK sound_high{ item::kSoundHigh, -6.0, -80.0, 0.0, 0.1 };
+	FILTER_ITEM_BUTTON sound_fit{ item::kSoundFit, on_fit_sound };
+	FILTER_ITEM_TRACK sound_release{ item::kSoundRelease, 0.15, 0.0, kMaxRelease, 0.01, L"なし", 0.4 };
+	FILTER_ITEM_TRACK sound_shift{ item::kSoundShift, 0.0, -3600.0, 3600.0, 0.01, L"なし", 0.05 };
+	ResponseItems sound_to = ResponseItems::make(item::kSoundBrightness, item::kSoundScale, item::kSoundKnob);
+	FILTER_ITEM_BUTTON reset_sound{ L"音::初期値に戻す", on_reset<GroupSound> };
+
 	FILTER_ITEM_GROUP group_camera{ kGroups[GroupCamera], false };
 	FILTER_ITEM_TRACK depth_size{ item::kDepthSize, 50.0, 0.0, 100.0, 0.1, L"変えない" };
 	FILTER_ITEM_TRACK depth_brightness{ item::kDepthBrightness, 50.0, 0.0, 100.0, 0.1, L"変えない" };
@@ -257,6 +290,19 @@ struct FlareItems {
 		{ item::kFlickerEach, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
 		{ item::kFlickerSeed, item::kFlicker, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 },
 	};
+	// リズムと音: 使っていないときは、最初の項目のほかを隠す
+	static FILTER_ITEM_HIDE_RULE unused(LPCWSTR name, LPCWSTR by) { return { name, by, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 }; }
+	FILTER_ITEM_HIDE_RULE hide_rhythm[13]{
+		unused(item::kRhythmStep, item::kRhythm), unused(item::kRhythmBpm, item::kRhythm), unused(item::kRhythmShift, item::kRhythm), unused(item::kRhythmTail, item::kRhythm), unused(item::kRhythmAccent, item::kRhythm), unused(item::kRhythmChain, item::kRhythm), unused(item::kRhythmBrightness, item::kRhythm), unused(item::kRhythmScale, item::kRhythm),
+		unused(item::kRhythmKnob[0], item::kRhythm), unused(item::kRhythmKnob[1], item::kRhythm), unused(item::kRhythmKnob[2], item::kRhythm), unused(item::kRhythmKnob[3], item::kRhythm),
+		{ item::kRhythmTail, item::kRhythm, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 2 },
+	};
+	FILTER_ITEM_HIDE_RULE hide_sound[14]{
+		unused(item::kSoundBand, item::kSound), unused(item::kSoundLow, item::kSound), unused(item::kSoundHigh, item::kSound), unused(item::kSoundFit, item::kSound), unused(item::kSoundRelease, item::kSound), unused(item::kSoundShift, item::kSound), unused(item::kSoundBrightness, item::kSound), unused(item::kSoundScale, item::kSound),
+		unused(item::kSoundKnob[0], item::kSound), unused(item::kSoundKnob[1], item::kSound), unused(item::kSoundKnob[2], item::kSound), unused(item::kSoundKnob[3], item::kSound),
+		{ item::kSoundLayer, item::kSound, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 1 },
+		{ item::kSoundFile, item::kSound, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 },
+	};
 	// 「座標」と「3D座標」だけで使うもの
 	struct PointRules { FILTER_ITEM_HIDE_RULE kind[3]; } hide_point[3]{ point_rules(item::kLightX), point_rules(item::kLightY), point_rules(item::kExtraCount) };
 	static PointRules point_rules(LPCWSTR name) {
@@ -272,7 +318,7 @@ struct FlareItems {
 			{ count(item::kExtraX[i]), count(item::kExtraY[i]), count(item::kExtraZ[i]), count(item::kExtraBrightness[i]) } };
 	}
 
-	void* items[320] = { // 残りは nullptr
+	void* items[400] = { // 残りは nullptr
 		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &evolution, &evolution_speed, &color, &color_mode, &output, &reset_basic,
 		&group_knob, &knob[0], &knob[1], &knob[2], &knob[3], &reset_knob,
 		&group_source, &source, &light_z, &facing_x, &facing_y, &extra_count,
@@ -283,6 +329,8 @@ struct FlareItems {
 		&group_edge, &edge_fade, &edge_weaken, &edge_width, &reset_edge,
 		&group_occlusion, &occlusion, &occlusion_layer, &occlusion_radius, &occlusion_threshold, &occlusion_soft, &occlusion_strength, &occlusion_shrink, &occlusion_depth, &reset_occlusion,
 		&group_flicker, &flicker, &flicker_speed, &flicker_amount, &flicker_irregular, &flicker_size, &flicker_each, &flicker_seed, &twinkle, &twinkle_speed, &reset_flicker,
+		&group_rhythm, &rhythm, &rhythm_step, &rhythm_bpm, &rhythm_shift, &rhythm_tail, &rhythm_accent, &rhythm_chain, &rhythm_to.brightness, &rhythm_to.scale, &rhythm_to.knob[0], &rhythm_to.knob[1], &rhythm_to.knob[2], &rhythm_to.knob[3], &reset_rhythm,
+		&group_sound, &sound, &sound_layer, &sound_file, &sound_band, &sound_low, &sound_high, &sound_fit, &sound_release, &sound_shift, &sound_to.brightness, &sound_to.scale, &sound_to.knob[0], &sound_to.knob[1], &sound_to.knob[2], &sound_to.knob[3], &reset_sound,
 		&group_camera, &depth_size, &depth_brightness, &depth_reference, &facing, &spread, &pinned, &reset_camera,
 		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &quality, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
@@ -293,6 +341,8 @@ struct FlareItems {
 		&hide_layer, &hide_offset_x, &hide_offset_y, &hide_resolution, &hide_z, &hide_facing_x, &hide_facing_y,
 		&hide_occlusion[0], &hide_occlusion[1], &hide_occlusion[2], &hide_occlusion[3], &hide_occlusion[4], &hide_occlusion[5], &hide_occlusion[6], &hide_occlusion[7], &hide_occlusion[8],
 		&hide_flicker[0], &hide_flicker[1], &hide_flicker[2], &hide_flicker[3], &hide_flicker[4], &hide_flicker[5],
+		&hide_rhythm[0], &hide_rhythm[1], &hide_rhythm[2], &hide_rhythm[3], &hide_rhythm[4], &hide_rhythm[5], &hide_rhythm[6], &hide_rhythm[7], &hide_rhythm[8], &hide_rhythm[9], &hide_rhythm[10], &hide_rhythm[11], &hide_rhythm[12],
+		&hide_sound[0], &hide_sound[1], &hide_sound[2], &hide_sound[3], &hide_sound[4], &hide_sound[5], &hide_sound[6], &hide_sound[7], &hide_sound[8], &hide_sound[9], &hide_sound[10], &hide_sound[11], &hide_sound[12], &hide_sound[13],
 		&hide_point[0].kind[0], &hide_point[0].kind[1], &hide_point[0].kind[2],
 		&hide_point[1].kind[0], &hide_point[1].kind[1], &hide_point[1].kind[2],
 		&hide_point[2].kind[0], &hide_point[2].kind[1], &hide_point[2].kind[2],
@@ -347,6 +397,9 @@ std::vector<DefaultValue> take_defaults(const FlareItems& it) {
 			}
 		} else if (wcscmp(type, L"string") == 0) {
 			const auto* s = static_cast<FILTER_ITEM_STRING*>(p);
+			list.push_back({ s->name, wide_to_utf8(s->value), "" });
+		} else if (wcscmp(type, L"file") == 0) {
+			const auto* s = static_cast<FILTER_ITEM_FILE*>(p);
 			list.push_back({ s->name, wide_to_utf8(s->value), "" });
 		}
 	}
@@ -636,6 +689,20 @@ FlareSettings settings_from(const FlareItems& it) {
 	q.depth = it.occlusion_depth.value;
 	s.flicker = { static_cast<FlickerKind>(it.flicker.value), static_cast<float>(it.flicker_speed.value), ratio(it.flicker_amount), ratio(it.flicker_size), ratio(it.flicker_irregular), it.flicker_each.value, static_cast<uint32_t>(it.flicker_seed.value) };
 	for (size_t i = 0; i < s.knobs.size(); i++) s.knobs[i] = static_cast<float>(it.knob[i].value / 100.0);
+	const auto response = [&](const FlareItems::ResponseItems& r) {
+		Response to{ ratio(r.brightness), ratio(r.scale), {} };
+		for (size_t i = 0; i < to.knobs.size(); i++) to.knobs[i] = ratio(r.knob[i]);
+		return to;
+	};
+	s.rhythm.params = { static_cast<RhythmKind>(it.rhythm.value), static_cast<RhythmStep>(it.rhythm_step.value), ratio(it.rhythm_shift), ratio(it.rhythm_tail), ratio(it.rhythm_accent), it.rhythm_chain.value };
+	s.rhythm.bpm = it.rhythm_bpm.value;
+	s.rhythm.to = response(it.rhythm_to);
+	SoundOptions& a = s.sound;
+	a.from = static_cast<SoundFrom>(it.sound.value);
+	a.layer = static_cast<int>(it.sound_layer.value);
+	if (a.from == SoundFrom::File && it.sound_file.value) a.file = wide_to_utf8(it.sound_file.value);
+	a.params = { static_cast<SoundBand>(std::clamp(it.sound_band.value, 0, static_cast<int>(SoundBand::Count) - 1)), static_cast<float>(it.sound_low.value), static_cast<float>(it.sound_high.value), static_cast<float>(it.sound_release.value), it.sound_shift.value };
+	a.to = response(it.sound_to);
 	s.twinkle = it.twinkle.value;
 	s.twinkle_speed = it.twinkle_speed.value;
 	return s;
@@ -696,6 +763,11 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 
 	FlareSettings settings = settings_from(it);
 	settings.time = video->object->time;
+	const double fps = video->scene->rate > 0 && video->scene->scale > 0 ? static_cast<double>(video->scene->rate) / video->scene->scale : 60.0;
+	settings.frame_time = 1 / fps;
+	settings.scene_start = video->object->frame_s / fps;
+	find_tempo_and_sound(video->edit, &settings, settings.scene_start + settings.time, 0);
+	settings = reacted(std::move(settings));
 	FlarePtr flare = g_cache.get(it.data.value);
 	if (knobs_matter(*flare, settings.knobs)) flare = std::make_shared<const FlareDef>(with_knobs(*flare, settings.knobs));
 	const PinnedPlane plane = is_object && it.pinned.value ? pin_to_screen(video) : PinnedPlane{};
@@ -777,13 +849,15 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 			l.y = cy + l.y * zoom;
 		}
 	}
+	const bool chain = s.rhythm.params.kind != RhythmKind::None && s.rhythm.params.chain;
+	if (!f.lights && (chain || s.flicker.kind != FlickerKind::None)) {
+		// 光源ごとに明るさを変えるので、1つでも一覧にする
+		LightSource l;
+		l.x = f.light[0];
+		l.y = f.light[1];
+		f.lights = { l };
+	}
 	if (s.flicker.kind != FlickerKind::None) {
-		if (!f.lights) {
-			LightSource l;
-			l.x = f.light[0];
-			l.y = f.light[1];
-			f.lights = { l };
-		}
 		const float unit = static_cast<float>(std::max(std::min(width, height), 1)) * zoom;
 		for (LightSource& l : *f.lights) {
 			// 明るい部分から作った光源は、番号がフレームごとに入れ替わるので、位置で動きを変える
@@ -791,6 +865,18 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 			const float dark = 1 - flicker_level(s.flicker, s.time, spots ? 0 : l.id, spots ? (l.x + l.y * 1.7f) / unit * 13 : 0);
 			l.brightness *= 1 - dark * std::clamp(s.flicker.amount, 0.0f, 1.0f);
 			l.scale *= 1 - dark * std::clamp(s.flicker.size, 0.0f, 1.0f);
+		}
+	}
+	if (chain) {
+		// 順番に光らせる: 番の来ていない光源を暗く(小さく)する
+		const BeatPosition at = beat_at(s.rhythm.sections, s.scene_start + s.time, s.frame_time, s.rhythm.params.step, s.rhythm.params.shift);
+		const int count = static_cast<int>(f.lights->size());
+		const auto gain = [](float amount, float level) { return amount > 1 ? amount * level : std::max(1 - std::fabs(amount) * (amount < 0 ? level : 1 - level), 0.0f); };
+		for (int i = 0; i < count; i++) {
+			LightSource& l = (*f.lights)[static_cast<size_t>(i)];
+			const float level = chain_level(s.rhythm.params, at, i, count);
+			l.brightness *= gain(s.rhythm.to.brightness, level);
+			l.scale *= gain(s.rhythm.to.scale, level);
 		}
 	}
 	f.twinkle = static_cast<float>(s.twinkle / 100.0);

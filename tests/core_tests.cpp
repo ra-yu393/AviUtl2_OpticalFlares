@@ -9,6 +9,8 @@
 #include "flare/model.h"
 #include "flare/lens.h"
 #include "flare/presets.h"
+#include "flare/react.h"
+#include "flare/sound.h"
 #include <cstring>
 #include <cmath>
 #include "flare/source.h"
@@ -1132,7 +1134,173 @@ static void test_knobs() {
 	CHECK(with >= 10);
 }
 
+// 曲のテンポに合わせた動き
+static void test_rhythm() {
+	const std::vector<TempoSection> grid = { { 0, 120, 0.25, 4 }, { 10, 90, 0, 3 } };
+	const double frame = 1 / 30.0;
+	// 120 BPM は 0.5 秒ごと。1拍目は 0.25 秒
+	BeatPosition at = beat_at(grid, 0.25, 0, RhythmStep::Beat1, 0);
+	CHECK(at.index == 0 && at.head && at.phase == 0);
+	at = beat_at(grid, 0.875, 0, RhythmStep::Beat1, 0);
+	CHECK(at.index == 1 && !at.head);
+	CHECK_NEAR(at.phase, 0.25, 1e-5);
+	CHECK(beat_at(grid, 2.25, 0, RhythmStep::Beat1, 0).head && beat_at(grid, 2.25, 0, RhythmStep::Beat1, 0).index == 4);
+	CHECK(beat_at(grid, 0, 0, RhythmStep::Beat1, 0).index == -1 && !beat_at(grid, 0, 0, RhythmStep::Beat1, 0).head); // 1拍目より前も続く
+	CHECK(beat_at(grid, 4.3, 0, RhythmStep::Bar2, 0).index == 1 && beat_at(grid, 4.3, 0, RhythmStep::Bar2, 0).head);
+	CHECK(beat_at(grid, 0.25 + 0.5 / 3 + 0.001, 0, RhythmStep::Third, 0).index == 1);
+	CHECK(beat_at(grid, 0.25 + 2, 0, RhythmStep::Quarter, 0).head && !beat_at(grid, 0.25 + 1.125, 0, RhythmStep::Quarter, 0).head);
+	CHECK(beat_at(grid, 0.5, 0, RhythmStep::Beat1, 0.5f).index == 0); // 半拍遅らせる
+	// 次の区間からは、そのテンポと拍子
+	at = beat_at(grid, 10 + 2, 0, RhythmStep::Beat1, 0);
+	CHECK(at.index == 3 && at.head);
+	CHECK(beat_at({}, 1, 0, RhythmStep::Beat1, 0).index == 2); // グリッドが無ければ 120 BPM
+	CHECK(beat_at({ { 0, 0, 0, 0 } }, 1e300, frame, RhythmStep::Beat1, 0).index == 0);
+
+	// 拍がフレームの途中に来ても、最初のフレームはいつも同じ強さで光る
+	RhythmParams p;
+	p.kind = RhythmKind::Pulse;
+	const std::vector<TempoSection> odd = { { 0, 173, 0.111, 4 } };
+	int64_t last = beat_at(odd, 0, frame, p.step, 0).index;
+	int beats = 0;
+	for (int f = 1; f < 900; f++) {
+		at = beat_at(odd, f * frame, frame, p.step, 0);
+		const float v = rhythm_level(p, at);
+		CHECK(v >= 0 && v <= 1);
+		if (at.index != last) { beats++; CHECK_NEAR(v, 1, 1e-3); }
+		last = at.index;
+	}
+	CHECK(beats == 87); // 0.111 秒から 0.347 秒ごと
+	p.kind = RhythmKind::Rise; // 拍の直前のフレームで最大になる
+	for (int f = 1; f < 900; f++) {
+		at = beat_at(odd, f * frame, frame, p.step, 0);
+		if (beat_at(odd, (f + 1) * frame, frame, p.step, 0).index != at.index) CHECK_NEAR(rhythm_level(p, at), 1, 1e-3);
+	}
+
+	// 形: 光って弱まる・上下・点滅。長さと、1拍目のほかを弱める量
+	const auto level = [&](RhythmKind kind, double t) { p.kind = kind; return rhythm_level(p, beat_at(grid, 0.25 + t * 0.5, 0, RhythmStep::Beat1, 0)); };
+	CHECK(level(RhythmKind::None, 0) == 0);
+	CHECK(level(RhythmKind::Pulse, 0) > level(RhythmKind::Pulse, 0.3) && level(RhythmKind::Pulse, 0.3) > level(RhythmKind::Pulse, 0.9));
+	CHECK(level(RhythmKind::Pulse, 0.999) < 0.01f && level(RhythmKind::Rise, 0) < 0.01f && level(RhythmKind::Rise, 0.999) > 0.95f);
+	CHECK_NEAR(level(RhythmKind::Wave, 0), 1, 1e-5); CHECK_NEAR(level(RhythmKind::Wave, 0.5), 0, 1e-5);
+	CHECK(level(RhythmKind::Blink, 0.4) == 1 && level(RhythmKind::Blink, 0.6) == 0);
+	const float short_tail = (p.tail = 0.1f, level(RhythmKind::Pulse, 0.3)), long_tail = (p.tail = 1, level(RhythmKind::Pulse, 0.3));
+	CHECK(short_tail < 0.2f && long_tail > 0.5f);
+	p.accent = 0.75f;
+	CHECK_NEAR(level(RhythmKind::Pulse, 4), 1, 1e-5); CHECK_NEAR(level(RhythmKind::Pulse, 5), 0.25, 1e-5);
+	p.accent = 0;
+
+	// 光源を順番に: 番の来た光源がいちばん明るい
+	for (RhythmKind kind : { RhythmKind::Pulse, RhythmKind::Wave, RhythmKind::Blink, RhythmKind::Rise }) {
+		p.kind = kind;
+		p.tail = 0.2f;
+		for (int i = -5; i < 10; i++) {
+			at = beat_at(grid, 0.25 + i * 0.5 + (kind == RhythmKind::Rise ? 0.499 : 0.0), 0, RhythmStep::Beat1, 0);
+			for (int light = 0; light < 4; light++) CHECK_NEAR(chain_level(p, at, light, 4), light == ((i % 4) + 4) % 4 ? 1 : 0, 0.02);
+		}
+	}
+	p.kind = RhythmKind::Pulse;
+	p.tail = 1; // 余韻が長いと、前の光源がまだ残る
+	at = beat_at(grid, 0.75, 0, RhythmStep::Beat1, 0);
+	CHECK(chain_level(p, at, 0, 4) > 0.3f && chain_level(p, at, 1, 4) == 1 && chain_level(p, at, 0, 0) == 0);
+}
+
+// 音の大きさ。1秒ごとに、低い音(60Hz)と高い音(9kHz)が 0.1 秒ずつ交互に鳴る
+struct TestSound : SoundReader {
+	int reads = 0;
+	bool fail = false;
+	bool info(const std::string& file, int track, Info* out) override { *out = { 48000, 480000 }; return file == "song" && track == 0; }
+	int read(const std::string&, int, int64_t start, int count, float* left, float* right) override {
+		reads++;
+		if (fail) return 0;
+		int n = 0;
+		for (; n < count && start + n < 480000; n++) {
+			const double t = static_cast<double>(start + n) / 48000, in = std::fmod(t, 1.0);
+			left[n] = right[n] = static_cast<float>(in < 0.1 ? 0.5 * std::sin(2 * 3.14159265358979 * (std::fmod(t, 2.0) < 1 ? 60 : 9000) * t) : 0);
+		}
+		return n;
+	}
+};
+
+static void test_sound() {
+	TestSound reader;
+	Loudness loud(&reader);
+	CHECK_NEAR(loud.length("song", 0), 10, 1e-9);
+	CHECK(loud.length("none", 0) < 0 && loud.db("none", 0, 1, SoundBand::All) == Loudness::kSilence);
+	// 0.5 の正弦波は -9 dB。音域に合わない音は小さい
+	CHECK_NEAR(loud.db("song", 0, 4.05, SoundBand::All), -9.03, 1); // 波の途中で区切るので、少しずれる
+	CHECK_NEAR(loud.db("song", 0, 4.05, SoundBand::Low), -9.03, 1);
+	CHECK(loud.db("song", 0, 4.05, SoundBand::High) < -60 && loud.db("song", 0, 4.05, SoundBand::Mid) < -35);
+	CHECK_NEAR(loud.db("song", 0, 5.05, SoundBand::High), -9.03, 1);
+	CHECK(loud.db("song", 0, 5.05, SoundBand::Low) < -60 && loud.db("song", 0, 4.5, SoundBand::All) < -60);
+	CHECK(loud.db("song", 0, -1, SoundBand::All) == Loudness::kSilence && loud.db("song", 0, 11, SoundBand::All) == Loudness::kSilence);
+	// まとまりの境目(2秒ごと)でも、鳴り始めを逃さない
+	for (int i = 0; i < 10; i++) CHECK(loud.db("song", 0, i + 0.02, SoundBand::All) > -12);
+	// 見る順番を変えても同じ値。2回目は読み直さない
+	Loudness other(&reader);
+	std::vector<float> a, b;
+	for (int i = 0; i < 1000; i++) a.push_back(loud.db("song", 0, i * 0.01 + 0.005, SoundBand::Low));
+	for (int i = 999; i >= 0; i--) b.push_back(other.db("song", 0, i * 0.01 + 0.005, SoundBand::Low));
+	std::reverse(b.begin(), b.end());
+	CHECK(a == b);
+	const int before = reader.reads;
+	for (int i = 0; i < 1000; i++) loud.db("song", 0, i * 0.01, SoundBand::High);
+	CHECK(reader.reads == before);
+	// 読めなかった所は、少し待ってから読み直す
+	Loudness patient(&reader, 100), retry(&reader, 0);
+	reader.fail = true;
+	const int tries = reader.reads;
+	for (int i = 0; i < 10; i++) CHECK(patient.db("song", 0, 4.05, SoundBand::All) == Loudness::kSilence);
+	CHECK(reader.reads == tries + 1 && retry.db("song", 0, 4.05, SoundBand::All) == Loudness::kSilence);
+	reader.fail = false;
+	CHECK(retry.db("song", 0, 4.05, SoundBand::All) > -12);
+
+	// 置き方から、ファイルの中の位置へ: 頭を切る・速さ・繰り返し・逆再生・途中で速さが変わる
+	SoundClip c{ "song", 0, 100, 110, { { 100, 3, 1 } }, 3, 5, false };
+	CHECK_NEAR(clip_position(c, 101.5, 10), 4.5, 1e-9);
+	CHECK(clip_position(c, 99, 10) < 0 && clip_position(c, 102.5, 10) < 0 && clip_position(c, 110, 10) < 0);
+	c.loop = true;
+	CHECK_NEAR(clip_position(c, 102.5, 10), 3.5, 1e-9);
+	c = { "song", 0, 0, 100, { { 0, 0, 2 }, { 3, 6, 0.5 } }, 0, 0, false };
+	CHECK_NEAR(clip_position(c, 1, 10), 2, 1e-9); CHECK_NEAR(clip_position(c, 5, 10), 7, 1e-9);
+	CHECK(clip_position(c, 12, 10) < 0);
+	c.steps = { { 0, 9, -1 } };
+	CHECK_NEAR(clip_position(c, 2, 10), 7, 1e-9);
+	CHECK(clip_position(c, 9.5, 10) < 0);
+
+	// 反応: 鳴った瞬間に最大になり、余韻で弱まる。0.1 秒の音は 10.0 秒と 12.0 秒(ファイルの 0 秒と 2 秒)に鳴る
+	const std::vector<SoundClip> clips = { { "song", 0, 10, 20, { { 10, 0, 1 } }, 0, 0, false } };
+	SoundParams p;
+	p.band = SoundBand::Low;
+	p.release = 0.2f;
+	const double frame = 1 / 30.0;
+	const auto at = [&](double t) { return sound_level(loud, clips, p, t, frame); };
+	CHECK(at(9.9) == 0 && at(12) > 0.8f && at(12.05) > 0.8f);
+	CHECK_NEAR(at(12.4) / at(12.2), std::exp(-0.2 / 0.2), 0.03);
+	CHECK(at(13.05) < 0.02f); // 高い音には反応しない
+	p.release = 0;
+	CHECK(at(12.05) > 0.8f && at(12.2) == 0);
+	p.shift = 0.5; // 先の音に反応する
+	CHECK(at(11.55) > 0.8f && at(12.05) == 0);
+	p.shift = 0;
+	p.high = p.low; // 範囲が無くても割り算で壊れない
+	CHECK(at(12.05) == 1);
+	CHECK(sound_level(loud, {}, p, 12, frame) == 0);
+	// 切った音声をまたいでも、余韻が続く
+	p = {};
+	p.band = SoundBand::Low;
+	p.release = 0.5f;
+	const std::vector<SoundClip> cut = { { "song", 0, 10, 12.15, { { 10, 0, 1 } }, 0, 0, false }, { "song", 0, 12.15, 20, { { 12.15, 2.15, 1 } }, 0, 0, false } };
+	for (double t = 11.9; t < 13; t += frame) CHECK_NEAR(sound_level(loud, cut, p, t, frame), sound_level(loud, clips, p, t, frame), 1e-6);
+
+	float low = 0, high = 0;
+	CHECK(fit_sound(loud, clips, SoundBand::All, 10, 20, &low, &high) && high > -11 && high < -8 && low <= high - 6);
+	CHECK(!fit_sound(loud, clips, SoundBand::All, 30, 40, &low, &high));
+	reader.reads = 0;
+}
+
 int main() {
+	test_rhythm();
+	test_sound();
 	test_knobs();
 	test_lens();
 	test_flicker();
