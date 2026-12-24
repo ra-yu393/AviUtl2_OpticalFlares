@@ -89,6 +89,14 @@ inline constexpr const wchar_t* kSoundFit = L"音::反応の範囲を自動で�
 inline constexpr const wchar_t* kSoundBrightness = L"音::明るさ";
 inline constexpr const wchar_t* kSoundScale = L"音::大きさ";
 inline constexpr const wchar_t* kSoundKnob[4] = { L"音::つまみA", L"音::つまみB", L"音::つまみC", L"音::つまみD" };
+// 登場と退場は同じ並びの項目を持つ
+struct EntranceNames {
+	const wchar_t *kind, *length, *strength, *ease, *spread, *order, *brightness, *scale, *rotation, *x, *y, *knob[4], *seed;
+};
+inline constexpr EntranceNames kEnter{ L"登場::動き", L"登場::長さ(秒)", L"登場::強さ", L"登場::加減速", L"登場::順番にずらす", L"登場::ずらす順番", L"登場::始まりの明るさ", L"登場::始まりの大きさ", L"登場::始まりの回転", L"登場::始まりのX", L"登場::始まりのY",
+	{ L"登場::始まりのつまみA", L"登場::始まりのつまみB", L"登場::始まりのつまみC", L"登場::始まりのつまみD" }, L"登場::シード" };
+inline constexpr EntranceNames kLeave{ L"退場::動き", L"退場::長さ(秒)", L"退場::強さ", L"退場::加減速", L"退場::順番にずらす", L"退場::ずらす順番", L"退場::終わりの明るさ", L"退場::終わりの大きさ", L"退場::終わりの回転", L"退場::終わりのX", L"退場::終わりのY",
+	{ L"退場::終わりのつまみA", L"退場::終わりのつまみB", L"退場::終わりのつまみC", L"退場::終わりのつまみD" }, L"退場::シード" };
 inline constexpr const wchar_t* kDepthSize = L"カメラ::距離で大きさを変える";
 inline constexpr const wchar_t* kDepthBrightness = L"カメラ::距離で明るさを変える";
 inline constexpr const wchar_t* kDepthReference = L"カメラ::基準の距離";
@@ -119,6 +127,10 @@ inline FILTER_ITEM_SELECT::ITEM kRhythmList[] = { { L"なし", 0 }, { L"拍で�
 inline FILTER_ITEM_SELECT::ITEM kRhythmStepList[] = { { L"4小節", 0 }, { L"2小節", 1 }, { L"1小節", 2 }, { L"2拍", 3 }, { L"1拍", 4 }, { L"1/2拍", 5 }, { L"1/3拍(3連符)", 6 }, { L"1/4拍", 7 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kSoundList[] = { { L"なし", 0 }, { L"タイムラインの音声", 1 }, { L"音声ファイル", 2 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kSoundBandList[] = { { L"全体", 0 }, { L"低い音(キック・ベース)", 1 }, { L"中くらいの音(声・楽器)", 2 }, { L"高い音(ハイハット)", 3 }, { nullptr, 0 } };
+// 値は EntranceKind・EntranceOrder と同じ
+inline FILTER_ITEM_SELECT::ITEM kEnterList[] = { { L"なし", 0 }, { L"ふわっと", 1 }, { L"フラッシュ", 2 }, { L"ちらついて点く", 3 }, { L"はずむ", 4 }, { nullptr, 0 } };
+inline FILTER_ITEM_SELECT::ITEM kLeaveList[] = { { L"なし", 0 }, { L"ふわっと", 1 }, { L"フラッシュ", 2 }, { L"ちらついて消える", 3 }, { L"はずむ", 4 }, { nullptr, 0 } };
+inline FILTER_ITEM_SELECT::ITEM kEntranceOrderList[] = { { L"光源に近い順", 0 }, { L"光源から遠い順", 1 }, { L"要素の一覧の上から", 2 }, { L"光源の番号順", 3 }, { nullptr, 0 } };
 // 値は升目の短い辺の数
 inline FILTER_ITEM_SELECT::ITEM kResolutionList[] = { { L"粗い(速い)", 64 }, { L"標準", 128 }, { L"細かい", 256 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kColorModeList[] = { { L"掛ける", 0 }, { L"置き換え", 1 }, { nullptr, 0 } };

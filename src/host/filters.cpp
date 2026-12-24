@@ -75,8 +75,8 @@ const std::wstring& default_data() {
 	return s;
 }
 
-constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
-enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupRhythm, GroupSound, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
+constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
+enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupRhythm, GroupSound, GroupEnter, GroupLeave, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
 
 template <int Group>
 void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
@@ -206,6 +206,27 @@ struct FlareItems {
 	ResponseItems sound_to = ResponseItems::make(item::kSoundBrightness, item::kSoundScale, item::kSoundKnob);
 	FILTER_ITEM_BUTTON reset_sound{ L"音::初期値に戻す", on_reset<GroupSound> };
 
+	// 登場と退場。明るさなどは、登場の最初(退場の最後)の値
+	struct EntranceItems {
+		FILTER_ITEM_SELECT kind;
+		FILTER_ITEM_TRACK length, strength, ease, spread;
+		FILTER_ITEM_SELECT order;
+		FILTER_ITEM_TRACK brightness, scale, rotation, x, y, knob[kKnobs], seed;
+		static EntranceItems make(const item::EntranceNames& n, FILTER_ITEM_SELECT::ITEM* kinds) {
+			return { { n.kind, 0, kinds }, { n.length, 0.5, 0.0, 60.0, 0.01, L"なし", 0.2 }, { n.strength, 100.0, 0.0, 200.0, 0.1 }, { n.ease, 0.0, -100.0, 100.0, 0.1, L"なめらか" }, { n.spread, 0.0, 0.0, 100.0, 0.1, L"一緒に" },
+				{ n.order, 0, item::kEntranceOrderList },
+				{ n.brightness, 0.0, 0.0, 1000.0, 0.1, nullptr, 0.3 }, { n.scale, 50.0, 0.0, 1000.0, 0.1, nullptr, 0.3 }, { n.rotation, 0.0, -3600.0, 3600.0, 0.1, L"変えない", 0.1 }, { n.x, 0.0, -8000.0, 8000.0, 0.1, L"動かさない", 0.25 }, { n.y, 0.0, -8000.0, 8000.0, 0.1, L"動かさない", 0.25 },
+				{ { n.knob[0], 0.0, -100.0, 100.0, 0.1, L"変えない" }, { n.knob[1], 0.0, -100.0, 100.0, 0.1, L"変えない" }, { n.knob[2], 0.0, -100.0, 100.0, 0.1, L"変えない" }, { n.knob[3], 0.0, -100.0, 100.0, 0.1, L"変えない" } },
+				{ n.seed, 1.0, 0.0, 9999.0, 1.0 } };
+		}
+	};
+	FILTER_ITEM_GROUP group_enter{ kGroups[GroupEnter], false };
+	EntranceItems enter = EntranceItems::make(item::kEnter, item::kEnterList);
+	FILTER_ITEM_BUTTON reset_enter{ L"登場::初期値に戻す", on_reset<GroupEnter> };
+	FILTER_ITEM_GROUP group_leave{ kGroups[GroupLeave], false };
+	EntranceItems leave = EntranceItems::make(item::kLeave, item::kLeaveList);
+	FILTER_ITEM_BUTTON reset_leave{ L"退場::初期値に戻す", on_reset<GroupLeave> };
+
 	FILTER_ITEM_GROUP group_camera{ kGroups[GroupCamera], false };
 	FILTER_ITEM_TRACK depth_size{ item::kDepthSize, 50.0, 0.0, 100.0, 0.1, L"変えない" };
 	FILTER_ITEM_TRACK depth_brightness{ item::kDepthBrightness, 50.0, 0.0, 100.0, 0.1, L"変えない" };
@@ -303,6 +324,14 @@ struct FlareItems {
 		{ item::kSoundLayer, item::kSound, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 1 },
 		{ item::kSoundFile, item::kSound, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 },
 	};
+	// 登場と退場: 使っていないときと、その動きに関係のない項目を隠す
+	struct EntranceRules { FILTER_ITEM_HIDE_RULE rule[15]; } hide_enter{ entrance_rules(item::kEnter) }, hide_leave{ entrance_rules(item::kLeave) };
+	static EntranceRules entrance_rules(const item::EntranceNames& n) {
+		using Rule = FILTER_ITEM_HIDE_RULE;
+		return { { unused(n.length, n.kind), unused(n.spread, n.kind), unused(n.order, n.kind), unused(n.brightness, n.kind), unused(n.scale, n.kind), unused(n.rotation, n.kind), unused(n.x, n.kind), unused(n.y, n.kind),
+			unused(n.knob[0], n.kind), unused(n.knob[1], n.kind), unused(n.knob[2], n.kind), unused(n.knob[3], n.kind),
+			{ n.strength, n.kind, Rule::OPERATOR::LESS, 2 }, { n.ease, n.kind, Rule::OPERATOR::NOT_EQUAL, 1 }, { n.seed, n.kind, Rule::OPERATOR::NOT_EQUAL, 3 } } };
+	}
 	// 「座標」と「3D座標」だけで使うもの
 	struct PointRules { FILTER_ITEM_HIDE_RULE kind[3]; } hide_point[3]{ point_rules(item::kLightX), point_rules(item::kLightY), point_rules(item::kExtraCount) };
 	static PointRules point_rules(LPCWSTR name) {
@@ -318,7 +347,7 @@ struct FlareItems {
 			{ count(item::kExtraX[i]), count(item::kExtraY[i]), count(item::kExtraZ[i]), count(item::kExtraBrightness[i]) } };
 	}
 
-	void* items[400] = { // 残りは nullptr
+	void* items[500] = { // 残りは nullptr
 		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &evolution, &evolution_speed, &color, &color_mode, &output, &reset_basic,
 		&group_knob, &knob[0], &knob[1], &knob[2], &knob[3], &reset_knob,
 		&group_source, &source, &light_z, &facing_x, &facing_y, &extra_count,
@@ -331,6 +360,8 @@ struct FlareItems {
 		&group_flicker, &flicker, &flicker_speed, &flicker_amount, &flicker_irregular, &flicker_size, &flicker_each, &flicker_seed, &twinkle, &twinkle_speed, &reset_flicker,
 		&group_rhythm, &rhythm, &rhythm_step, &rhythm_bpm, &rhythm_shift, &rhythm_tail, &rhythm_accent, &rhythm_chain, &rhythm_to.brightness, &rhythm_to.scale, &rhythm_to.knob[0], &rhythm_to.knob[1], &rhythm_to.knob[2], &rhythm_to.knob[3], &reset_rhythm,
 		&group_sound, &sound, &sound_layer, &sound_file, &sound_band, &sound_low, &sound_high, &sound_fit, &sound_release, &sound_shift, &sound_to.brightness, &sound_to.scale, &sound_to.knob[0], &sound_to.knob[1], &sound_to.knob[2], &sound_to.knob[3], &reset_sound,
+		&group_enter, &enter.kind, &enter.length, &enter.strength, &enter.ease, &enter.spread, &enter.order, &enter.brightness, &enter.scale, &enter.rotation, &enter.x, &enter.y, &enter.knob[0], &enter.knob[1], &enter.knob[2], &enter.knob[3], &enter.seed, &reset_enter,
+		&group_leave, &leave.kind, &leave.length, &leave.strength, &leave.ease, &leave.spread, &leave.order, &leave.brightness, &leave.scale, &leave.rotation, &leave.x, &leave.y, &leave.knob[0], &leave.knob[1], &leave.knob[2], &leave.knob[3], &leave.seed, &reset_leave,
 		&group_camera, &depth_size, &depth_brightness, &depth_reference, &facing, &spread, &pinned, &reset_camera,
 		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &quality, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
@@ -343,6 +374,8 @@ struct FlareItems {
 		&hide_flicker[0], &hide_flicker[1], &hide_flicker[2], &hide_flicker[3], &hide_flicker[4], &hide_flicker[5],
 		&hide_rhythm[0], &hide_rhythm[1], &hide_rhythm[2], &hide_rhythm[3], &hide_rhythm[4], &hide_rhythm[5], &hide_rhythm[6], &hide_rhythm[7], &hide_rhythm[8], &hide_rhythm[9], &hide_rhythm[10], &hide_rhythm[11], &hide_rhythm[12],
 		&hide_sound[0], &hide_sound[1], &hide_sound[2], &hide_sound[3], &hide_sound[4], &hide_sound[5], &hide_sound[6], &hide_sound[7], &hide_sound[8], &hide_sound[9], &hide_sound[10], &hide_sound[11], &hide_sound[12], &hide_sound[13],
+		&hide_enter.rule[0], &hide_enter.rule[1], &hide_enter.rule[2], &hide_enter.rule[3], &hide_enter.rule[4], &hide_enter.rule[5], &hide_enter.rule[6], &hide_enter.rule[7], &hide_enter.rule[8], &hide_enter.rule[9], &hide_enter.rule[10], &hide_enter.rule[11], &hide_enter.rule[12], &hide_enter.rule[13], &hide_enter.rule[14],
+		&hide_leave.rule[0], &hide_leave.rule[1], &hide_leave.rule[2], &hide_leave.rule[3], &hide_leave.rule[4], &hide_leave.rule[5], &hide_leave.rule[6], &hide_leave.rule[7], &hide_leave.rule[8], &hide_leave.rule[9], &hide_leave.rule[10], &hide_leave.rule[11], &hide_leave.rule[12], &hide_leave.rule[13], &hide_leave.rule[14],
 		&hide_point[0].kind[0], &hide_point[0].kind[1], &hide_point[0].kind[2],
 		&hide_point[1].kind[0], &hide_point[1].kind[1], &hide_point[1].kind[2],
 		&hide_point[2].kind[0], &hide_point[2].kind[1], &hide_point[2].kind[2],
@@ -703,6 +736,14 @@ FlareSettings settings_from(const FlareItems& it) {
 	if (a.from == SoundFrom::File && it.sound_file.value) a.file = wide_to_utf8(it.sound_file.value);
 	a.params = { static_cast<SoundBand>(std::clamp(it.sound_band.value, 0, static_cast<int>(SoundBand::Count) - 1)), static_cast<float>(it.sound_low.value), static_cast<float>(it.sound_high.value), static_cast<float>(it.sound_release.value), it.sound_shift.value };
 	a.to = response(it.sound_to);
+	const auto entrance = [&](const FlareItems::EntranceItems& e) {
+		EntranceParams p{ static_cast<EntranceKind>(e.kind.value), static_cast<float>(e.length.value), ratio(e.strength), ratio(e.ease), ratio(e.spread), static_cast<EntranceOrder>(e.order.value), static_cast<uint32_t>(e.seed.value),
+			ratio(e.brightness), ratio(e.scale), static_cast<float>(e.rotation.value), static_cast<float>(e.x.value), static_cast<float>(e.y.value), {} };
+		for (size_t i = 0; i < p.knobs.size(); i++) p.knobs[i] = ratio(e.knob[i]);
+		return p;
+	};
+	s.enter = entrance(it.enter);
+	s.leave = entrance(it.leave);
 	s.twinkle = it.twinkle.value;
 	s.twinkle_speed = it.twinkle_speed.value;
 	return s;
@@ -763,6 +804,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 
 	FlareSettings settings = settings_from(it);
 	settings.time = video->object->time;
+	settings.time_total = video->object->time_total;
 	const double fps = video->scene->rate > 0 && video->scene->scale > 0 ? static_cast<double>(video->scene->rate) / video->scene->scale : 60.0;
 	settings.frame_time = 1 / fps;
 	settings.scene_start = video->object->frame_s / fps;
@@ -879,6 +921,7 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 			l.scale *= gain(s.rhythm.to.scale, level);
 		}
 	}
+	f.entrance = { s.enter, s.leave, entrance_time(s.enter, s.leave, s.time, s.time_total, s.frame_time) };
 	f.twinkle = static_cast<float>(s.twinkle / 100.0);
 	f.twinkle_phase = s.time * s.twinkle_speed;
 	f.unit = static_cast<float>(std::min(width, height)) * zoom;

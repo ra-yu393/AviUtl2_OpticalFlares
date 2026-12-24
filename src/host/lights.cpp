@@ -23,12 +23,20 @@ namespace {
 
 bool same(const LightSnapshot& p, const LightSnapshot& q) {
 	const std::vector<LightSource>&a = p.lights, &b = q.lights;
-	if (a.size() != b.size() || p.found != q.found || p.occluder != q.occluder || p.hidden.size() != q.hidden.size() || p.view != q.view || std::memcmp(&p.camera, &q.camera, sizeof(Camera)) != 0 || std::memcmp(&p.to_image, &q.to_image, sizeof(Transform2D)) != 0) return false;
+	if (a.size() != b.size() || p.found != q.found || p.occluder != q.occluder || p.hidden.size() != q.hidden.size() || p.view != q.view || p.shift != q.shift || std::memcmp(&p.camera, &q.camera, sizeof(Camera)) != 0 || std::memcmp(&p.to_image, &q.to_image, sizeof(Transform2D)) != 0) return false;
 	for (size_t i = 0; i < a.size(); i++) {
 		if (std::fabs(a[i].x - b[i].x) > 0.05f || std::fabs(a[i].y - b[i].y) > 0.05f || std::fabs(a[i].brightness - b[i].brightness) > 0.002f || std::fabs(a[i].scale - b[i].scale) > 0.002f || a[i].tint != b[i].tint) return false;
 	}
 	for (size_t i = 0; i < p.hidden.size(); i++) if (std::fabs(p.hidden[i] - q.hidden[i]) > 0.002f) return false;
 	return true;
+}
+
+// 登場と退場で動かす
+void shift_lights(std::vector<LightSource>* lights, const FlareSettings& s) {
+	for (LightSource& l : *lights) {
+		l.x += s.light_shift[0];
+		l.y += s.light_shift[1];
+	}
 }
 
 // 隠れ具合・端での弱め方・「描く光源」
@@ -392,6 +400,7 @@ PinnedPlane pin_to_screen(FILTER_PROC_VIDEO* video) {
 
 void place_points(FlareSettings* s, const LightSnapshot& last, int width, int height) {
 	std::vector<LightSource> v = s->source.kind == LightKind::Space ? space_points(*s, last.camera, last.to_image) : points(*s);
+	shift_lights(&v, *s);
 	finish(&v, *s, last.hidden, width, height);
 	s->lights = std::move(v);
 }
@@ -431,6 +440,8 @@ LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx,
 	case LightKind::Outline: resolve_picture(video, ctx, samplers.source, s.source, image, layers, &out); break;
 	default: out.lights = points(s); break;
 	}
+	shift_lights(&out.lights, s);
+	out.shift = s.light_shift;
 	resolve_occlusion(video, ctx, samplers.occluder, s, image, layers, width, height, &out);
 	finish(&out.lights, s, out.hidden, width, height);
 	return out;

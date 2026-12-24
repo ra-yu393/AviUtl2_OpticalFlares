@@ -8,6 +8,7 @@
 
 #include "../flare/animate.h"
 #include "../flare/camera.h"
+#include "../flare/entrance.h"
 #include "../flare/react.h"
 #include "../flare/sound.h"
 #include "../gpu/flare_renderer.h"
@@ -127,6 +128,7 @@ struct FlareSettings {
 	bool colorize = false;
 	double evolution = 0, evolution_speed = 0; // 100 で模様が1回入れ替わる。速さは1秒あたり
 	double time = 0;                           // オブジェクトの先頭からの秒
+	double time_total = 0;                     // オブジェクトの長さの秒。0 なら分からない
 	double scene_start = 0;                    // シーンの先頭から、オブジェクトの先頭までの秒
 	double frame_time = 1 / 60.0;              // 1フレームの秒
 	FinishParams finish;
@@ -135,11 +137,13 @@ struct FlareSettings {
 	FlickerParams flicker;
 	RhythmOptions rhythm;
 	SoundOptions sound;
+	EntranceParams enter, leave;               // 登場と退場
+	std::array<float, 2> light_shift{ 0, 0 };  // 登場と退場で光源を動かす量(ピクセル)。reacted が決める
 	KnobValues knobs{};                        // つまみ A〜D。1 = 項目で 100
 	double twinkle = 0, twinkle_speed = 3;     // きらめきの量(0〜100)と、1秒あたりに変わる回数
 	std::optional<std::vector<LightSource>> lights; // 決まった光源(中心からのずれ)。無ければ light_x, light_y の1つ
 };
-// 曲と音に合わせて、明るさ・大きさ・つまみを変えた値。描く前に一度だけ通す
+// 曲と音、登場と退場に合わせて、明るさ・大きさ・つまみなどを変えた値。描く前に一度だけ通す
 FlareSettings reacted(FlareSettings settings);
 // width x height の画像に描くときの値。zoom は縮小プレビュー用の倍率
 FrameParams make_frame(const FlareSettings& s, int width, int height, int out_width, int out_height, float zoom);
@@ -177,6 +181,7 @@ bool write_text_file(const wchar_t* path, const std::string& text);
 struct LightSnapshot {
 	int width = 0, height = 0;
 	std::vector<LightSource> lights;
+	std::array<float, 2> shift{ 0, 0 }; // lights に入っている、登場と退場で動いた分
 	Transform2D offset;      // 「ずれ」の値から位置への変換(1つめの光源)
 	bool has_offset = false;
 	bool found = true;       // 対象のオブジェクトや画像があったか
@@ -209,7 +214,7 @@ struct FocusValues {
 	std::string json;
 };
 bool read_focus_values(FocusValues* out);
-// 項目の値のうち、リズムと音の分。track と text は、項目の名前から値を読む関数
+// 項目の値のうち、リズム・音・登場・退場の分。track と text は、項目の名前から値を読む関数
 void read_reaction(FlareSettings* settings, const std::function<void(const wchar_t*, double*)>& track, const std::function<std::string(const wchar_t*)>& text);
 // プレビューの上で動かせる点。Extra + n は足した光源の n 番目
 enum FocusPoint : int { PointLight = 0, PointCenter, PointOffset, PointExtra };

@@ -42,6 +42,7 @@ public:
 
 private:
 	enum class Background : int { Black, Image, Frame };
+	enum class Watch : int { Free, Enter, Leave }; // ▶ で見る所: 今の位置から・登場・退場
 
 	//--- 画面 ---
 	void toolbar();
@@ -89,6 +90,8 @@ private:
 	void flicker_properties();
 	void rhythm_properties();
 	void sound_properties();
+	void entrance_properties(bool leaving);
+	void entrance_curve(const EntranceParams& p, bool leaving);
 	void response_rows(Response* to, const wchar_t* brightness, const wchar_t* scale, const wchar_t* const (&knobs)[4]);
 	void trigger_overlay(const Element& e, ImVec2 a, ImVec2 b, ImVec2 light, ImVec2 center, float unit);
 	// オブジェクトの設定項目の1行。変えたら、画面を描き終わってから本体に書く
@@ -103,6 +106,9 @@ private:
 	int layer_choices(int now);
 	std::string layer_label(int layer) const;
 	View make_view(const FlareDef& flare);
+	void play(Watch what);
+	// ▶ で動かしているときの、オブジェクトの先頭からの秒
+	double play_moment() const;
 
 	Graphics gfx_;
 	HWND hwnd_ = nullptr;
@@ -136,6 +142,7 @@ private:
 	bool background_wanted_ = false; // 取っている途中に、もう一度頼まれた
 	bool playing_ = false;
 	double play_time_ = 0;
+	Watch watch_ = Watch::Free;
 	int drag_point_ = -1;  // 動かしている点(host::FocusPoint)。無ければ -1
 	std::vector<host::LayerEntry> layers_; // 光源を付ける相手・隠すもの・画像にするオブジェクトの候補
 	bool show_trigger_ = true;             // トリガーの範囲をプレビューに出す

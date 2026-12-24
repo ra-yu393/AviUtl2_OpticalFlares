@@ -1,5 +1,6 @@
 #pragma once
 #include "color.h"
+#include "entrance.h"
 #include "model.h"
 #include "source.h"
 
@@ -22,6 +23,7 @@ struct FrameParams {
 	double time = 0.0;           // 秒。動画の要素の再生位置
 	float twinkle = 0.0f;        // きらめき(光の筋や粒を1つずつゆらす)の量 0〜1
 	double twinkle_phase = 0.0;  // 1 ごとに明るさが入れ替わる
+	EntranceState entrance;      // 登場と退場の途中
 };
 
 // 読み込んだ画像・動画。要素の file と名前で結びつける

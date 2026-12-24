@@ -183,6 +183,25 @@ void read_reaction(FlareSettings* s, const std::function<void(const wchar_t*, do
 	a.params.release = static_cast<float>(value(item::kSoundRelease, 0.15));
 	a.params.shift = value(item::kSoundShift, 0);
 	a.to = response(item::kSoundBrightness, item::kSoundScale, item::kSoundKnob);
+	const auto entrance = [&](const item::EntranceNames& n, const FILTER_ITEM_SELECT::ITEM* kinds) {
+		EntranceParams e;
+		e.kind = static_cast<EntranceKind>(pick(text(n.kind), kinds, 0));
+		e.length = static_cast<float>(value(n.length, 0.5));
+		e.strength = ratio(n.strength, 100);
+		e.ease = ratio(n.ease, 0);
+		e.spread = ratio(n.spread, 0);
+		e.order = static_cast<EntranceOrder>(pick(text(n.order), item::kEntranceOrderList, 0));
+		e.brightness = ratio(n.brightness, 0);
+		e.scale = ratio(n.scale, 50);
+		e.rotation = static_cast<float>(value(n.rotation, 0));
+		e.x = static_cast<float>(value(n.x, 0));
+		e.y = static_cast<float>(value(n.y, 0));
+		for (size_t i = 0; i < e.knobs.size(); i++) e.knobs[i] = ratio(n.knob[i], 0);
+		e.seed = static_cast<uint32_t>(std::max(value(n.seed, 1), 0.0));
+		return e;
+	};
+	s->enter = entrance(item::kEnter, item::kEnterList);
+	s->leave = entrance(item::kLeave, item::kLeaveList);
 }
 
 bool read_focus_values(FocusValues* out) {
@@ -229,9 +248,10 @@ bool read_focus_values(FocusValues* out) {
 			s.knobs[i] = static_cast<float>(knob / 100);
 		}
 		s.time = (f - lf.start) / c.fps;
+		s.time_total = (lf.end + 1 - lf.start) / c.fps;
 		s.scene_start = lf.start / c.fps;
 		s.frame_time = 1 / c.fps;
-		// リズムと音。プレビューの ▶ で先まで動かすので、少し先の音声も探しておく
+		// リズム・音・登場・退場。プレビューの ▶ で先まで動かすので、少し先の音声も探しておく
 		read_reaction(&s, track, text);
 		find_tempo_and_sound(edit, &s, s.scene_start + s.time, 60);
 		const std::string color = text(item::kColor);
@@ -310,7 +330,14 @@ bool read_focus_values(FocusValues* out) {
 		// 自動で決まる光源とカメラは、本体が最後に描いたときのものを使う
 		c.out->has_snapshot = needs_snapshot(s) && last_lights(c.out->object, &c.out->snapshot);
 		if (o.kind == LightKind::Point || o.kind == LightKind::Space) place_points(&s, c.out->snapshot, c.out->scene_w, c.out->scene_h);
-		else if (c.out->has_snapshot) s.lights = c.out->snapshot.lights;
+		else if (c.out->has_snapshot) {
+			// 登場と退場で動いた分は除いておき、描くときに足す
+			s.lights = c.out->snapshot.lights;
+			for (LightSource& l : *s.lights) {
+				l.x -= c.out->snapshot.shift[0];
+				l.y -= c.out->snapshot.shift[1];
+			}
+		}
 		c.out->json = text(item::kData);
 		c.out->valid = true;
 	});
