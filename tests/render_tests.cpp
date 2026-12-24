@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -828,6 +830,91 @@ void test_evolution() {
 
 } // namespace
 
+// モーションブラー: 少しずつ動かした絵をたくさん重ねた正解と比べる
+void test_blur() {
+	constexpr int W = 192, H = 108, N = 40;
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	FakeMedia fake;
+	media = &fake;
+	// リニアで平均する
+	const auto linear = [](const Image& im) { std::vector<float> v(im.px.size()); for (size_t i = 0; i < v.size(); i++) v[i] = srgb_to_linear(im.px[i]); return v; };
+	const auto blurred = [&](const FlareDef& d, const std::function<FrameParams(float)>& at, size_t keys) {
+		Shutter s;
+		const auto shared = std::make_shared<const FlareDef>(d);
+		for (size_t i = 0; i < keys; i++) s.push_back({ shared, at(static_cast<float>(i) / static_cast<float>(keys - 1) - 0.5f) });
+		auto t = texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, kUavBind);
+		CHECK(renderer.render(ctx.Get(), t.Get(), d, at(0), fin, media, nullptr, &s));
+		return read(t.Get());
+	};
+	const auto truth = [&](const FlareDef& d, const std::function<FrameParams(float)>& at) {
+		std::vector<float> sum;
+		for (int i = 0; i < N; i++) {
+			const auto v = linear(draw(W, H, d, at((static_cast<float>(i) + 0.5f) / N - 0.5f), fin));
+			sum.resize(v.size());
+			for (size_t k = 0; k < v.size(); k++) sum[k] += v[k] / N;
+		}
+		return sum;
+	};
+	const auto slide = [&](float t) { FrameParams f = frame_for(W, H, 0.35f, 0.4f); f.light[0] += 20 * t; f.light[1] += 9 * t; return f; };
+	const auto turn = [&](float t) { FrameParams f = frame_for(W, H, 0.4f, 0.45f); f.rotation = 10 * t; f.scale = 1 + 0.1f * t; return f; };
+	for (int type = 0; type < static_cast<int>(ElementType::Count); type++) {
+		FlareDef d = single(static_cast<ElementType>(type));
+		Element& e = d.elements[0];
+		if (e.type == ElementType::Image) e.file = "image";
+		if (e.type == ElementType::Iris || e.type == ElementType::Ring) e.chroma = 0.3f;
+		const auto compare = [&](const std::function<FrameParams(float)>& at, const char* name) {
+			const Image image = blurred(d, at, 5);
+			CHECK(all_finite(image));
+			const auto a = linear(image), b = truth(d, at), still = linear(draw(W, H, d, at(0), fin));
+			double total = 0, exact = 0, off = 0, moved = 0;
+			for (size_t i = 0; i < a.size(); i++) {
+				if (i % 4 == 3) continue;
+				total += a[i];
+				exact += b[i];
+				off += std::fabs(a[i] - b[i]);
+				moved += std::fabs(still[i] - b[i]);
+			}
+			std::printf("  ぶれ 種類%d %s: 正解との差 %.1f%%(ぼかさないと %.1f%%)、明るさの合計 %.3f\n", type, name, 100 * off / exact, 100 * moved / exact, total / exact);
+			CHECK(exact > 0 && std::fabs(total / exact - 1) < 0.05);
+			CHECK(off < exact * 0.2 && off <= std::max(moved * 0.5, exact * 0.08));
+		};
+		compare(slide, "移動");
+		if (e.type != ElementType::LensTexture) compare(turn, "回転と拡大"); // レンズの模様そのものの回転はぼかさない
+	}
+	// 止まっていれば、ふつうに描くのと同じ
+	FlareDef d = preset(0);
+	CHECK(max_diff(blurred(d, [&](float) { return slide(0); }, 5), draw(W, H, d, slide(0), fin)) < 2e-3f);
+	CHECK(renderer.blur_length() == 0);
+	blurred(d, slide, 5);
+	CHECK(renderer.blur_length() > 15 && renderer.blur_length() < 80);
+	// 軽い品質でも、同じようにぼける
+	const Image fine = blurred(d, slide, 5);
+	const float length = renderer.blur_length();
+	fin.quality = Quality::Light;
+	const Image light = blurred(d, slide, 5);
+	CHECK_NEAR(renderer.blur_length(), length, length * 0.05);
+	double off = 0, total = 0;
+	for (size_t i = 0; i < fine.px.size(); i++) if (i % 4 != 3) off += std::fabs(fine.px[i] - light.px[i]), total += fine.px[i];
+	std::printf("  ぶれ 軽い品質との差 %.1f%%\n", 100 * off / total);
+	CHECK(off < total * 0.08);
+	fin.quality = Quality::Standard;
+	// スクリーンで重ねる要素も、分けて描いて暗くならない
+	d = single(ElementType::Iris);
+	d.elements[0].blend = BlendMode::Screen;
+	d.elements[0].brightness = 0.5f;
+	const auto arc = [&](float t) { FrameParams f = frame_for(W, H); f.light[0] = 90 + 30 * std::cos(3 * t); f.light[1] = 50 + 30 * std::sin(3 * t); return f; };
+	const auto a = linear(blurred(d, arc, 9));
+	const size_t parts = renderer.instance_count();
+	const auto b = truth(d, arc);
+	double sum = 0, exact = 0;
+	for (size_t i = 0; i < a.size(); i++) if (i % 4 != 3) sum += a[i], exact += b[i];
+	std::printf("  ぶれ スクリーン: 明るさの合計 %.3f(四角形 %zu 個)\n", sum / exact, parts);
+	CHECK(std::fabs(sum / exact - 1) < 0.12 && parts >= 4);
+	media = nullptr;
+}
+
 int main(int argc, char** argv) {
 	static LOG_HANDLE logger;
 	logger.log = logger.info = logger.warn = logger.error = logger.verbose = [](LOG_HANDLE*, LPCWSTR m) { std::printf("%s\n", wide_to_utf8(m).c_str()); };
@@ -873,6 +960,7 @@ int main(int argc, char** argv) {
 	test_lens_texture();
 	test_evolution();
 	test_twinkle();
+	test_blur();
 	test_state_guard();
 	return finish("render_tests");
 }

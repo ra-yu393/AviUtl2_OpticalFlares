@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 
+#include "../flare/blur.h"
 #include "../flare/color.h"
 #include "../flare/layout.h"
 #include "../flare/model.h"
@@ -68,11 +69,14 @@ public:
 	bool init(ID3D11Device* device);
 	bool ready() const { return ready_; }
 
-	// dst に描く。media は画像・動画の読み込み元(無ければ nullptr)。path には合成の方式("CS/UAV" など)が入る
-	bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path);
+	// dst に描く。media は画像・動画の読み込み元(無ければ nullptr)。path には合成の方式("CS/UAV" など)が入る。
+	// shutter があれば、その間の動きをぼかす(def と frame は、ちょうど今の時刻のもの)
+	bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path, const Shutter* shutter = nullptr);
 
 	GpuTimer& timer() { return timer_; }
 	size_t instance_count() const { return instances_.size(); }
+	// 最後に描いたときの、いちばん長いぶれ(出力のピクセル)。0 なら動いていない
+	float blur_length() const { return blur_length_; }
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -149,6 +153,7 @@ private:
 	uint64_t renders_ = 0;
 
 	std::vector<Instance> instances_;
+	float blur_length_ = 0;
 	MediaTextures media_;
 	GpuTimer timer_;
 };

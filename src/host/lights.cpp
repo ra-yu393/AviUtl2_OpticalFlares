@@ -190,7 +190,7 @@ OBJECT_HANDLE find_occluder(FILTER_PROC_VIDEO* video, const FlareSettings& s, bo
 	return find_target(video, 0, layer, above);
 }
 
-void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, LightSnapshot* out) {
+void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, double shift, LightSnapshot* out) {
 	int layer = 0;
 	OBJECT_HANDLE target = find_target(video, o.layer, &layer);
 	out->found = target != nullptr;
@@ -203,7 +203,7 @@ void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, LightSnapsh
 	OBJECT_IMAGE_PARAM p;
 	for (int i = 0; i < n; i++) {
 		const double t = n > 1 ? static_cast<double>(i) / (n - 1) * 2 - 1 : 0, w = 1 - 0.8 * t * t;
-		if (!image_param(video, target, -o.delay + t * o.smooth * 0.5, &p)) continue; // オブジェクトの始まりより前など
+		if (!image_param(video, target, shift - o.delay + t * o.smooth * 0.5, &p)) continue; // オブジェクトの始まりより前など
 		float field[kFields];
 		std::memcpy(field, &p, sizeof(p));
 		for (size_t k = 0; k < kFields; k++) total[k] += w * field[k];
@@ -232,41 +232,21 @@ void resolve_object(FILTER_PROC_VIDEO* video, const LightOptions& o, LightSnapsh
 	out->lights.push_back(l);
 }
 
-void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const LightOptions& o, ID3D11Texture2D* image, const LayerImages& layers, LightSnapshot* out) {
-	const bool outline = o.kind == LightKind::Outline;
-	ID3D11Texture2D* source = nullptr;
-	Transform2D place;       // 絵の中の位置から、画像の中の位置へ
-	Placement plane;         // レイヤーの絵の、3D での置き方
-	bool in_space = false;
-	if (source_uses_layer(o, image != nullptr)) {
-		// レイヤーの絵。オブジェクトの置き方に合わせて動かす
-		int layer = 0;
-		OBJECT_HANDLE target = find_target(video, o.layer, &layer);
+// 絵の中で見つけた光源を、描く画像の中に置く。レイヤーの絵は、shift 秒だけ離れた時刻のオブジェクトの置き方に合わせる
+void place_picture(FILTER_PROC_VIDEO* video, const LightOptions& o, const PictureLights& picture, double shift, LightSnapshot* out) {
+	Transform2D place = picture.place; // 絵の中の位置から、画像の中の位置へ
+	Placement plane;                   // レイヤーの絵の、3D での置き方
+	const bool in_space = picture.target != nullptr;
+	if (in_space) {
 		OBJECT_IMAGE_PARAM p;
-		if (target && image_param(video, target, 0, &p)) {
-			source = layers.get(layer);
-			plane = placement(p);
-			in_space = true;
-			place = plane.view(out->camera).then(out->to_image);
-		}
-	} else if (image) {
-		source = image; // 掛ける画像そのもの
-	} else if (video->get_framebuffer_texture2d) {
-		source = video->get_framebuffer_texture2d(); // 下の絵(このレイヤーより前に描かれたもの)全体
-		place = out->to_image;
+		if (!image_param(video, picture.target, shift, &p) && !image_param(video, picture.target, 0, &p)) return;
+		plane = placement(p);
+		place = plane.view(out->camera).then(out->to_image);
 	}
-	SampleGrid grid;
-	GridRequest request;
-	request.short_side = outline ? o.resolution * 2 : o.resolution;
-	if (outline && o.outline_alpha) request.value = GridValue::Alpha;
-	out->found = source && sampler.sample(ctx, source, request, &grid);
-	if (!out->found) return;
-	D3D11_TEXTURE2D_DESC desc;
-	source->GetDesc(&desc);
-	out->lights = outline ? along_outline(grid, o.outline) : find_spots(grid, o.spots);
+	out->lights = picture.found;
 	for (size_t i = 0; i < out->lights.size(); i++) {
 		LightSource& l = out->lights[i];
-		const float x = (l.x - 0.5f) * static_cast<float>(desc.Width), y = (l.y - 0.5f) * static_cast<float>(desc.Height);
+		const float x = (l.x - 0.5f) * picture.width, y = (l.y - 0.5f) * picture.height;
 		if (in_space) {
 			const Point3 front = plane.front(), at = plane.apply({ x, y, 0 });
 			out->points.push_back(at);
@@ -280,6 +260,37 @@ void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSam
 		l.x += static_cast<float>(o.offset_x);
 		l.y += static_cast<float>(o.offset_y);
 	}
+}
+
+void resolve_picture(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, GridSampler& sampler, const LightOptions& o, ID3D11Texture2D* image, const LayerImages& layers, PictureLights* picture, LightSnapshot* out) {
+	const bool outline = o.kind == LightKind::Outline;
+	ID3D11Texture2D* source = nullptr;
+	if (source_uses_layer(o, image != nullptr)) {
+		// レイヤーの絵。オブジェクトの置き方に合わせて動かす
+		int layer = 0;
+		OBJECT_HANDLE target = find_target(video, o.layer, &layer);
+		OBJECT_IMAGE_PARAM p;
+		if (target && image_param(video, target, 0, &p)) {
+			source = layers.get(layer);
+			picture->target = target;
+		}
+	} else if (image) {
+		source = image; // 掛ける画像そのもの
+	} else if (video->get_framebuffer_texture2d) {
+		source = video->get_framebuffer_texture2d(); // 下の絵(このレイヤーより前に描かれたもの)全体
+		picture->place = out->to_image;
+	}
+	GridRequest request;
+	request.short_side = outline ? o.resolution * 2 : o.resolution;
+	if (outline && o.outline_alpha) request.value = GridValue::Alpha;
+	out->found = source && sampler.sample(ctx, source, request, &picture->grid);
+	if (!out->found) return;
+	D3D11_TEXTURE2D_DESC desc;
+	source->GetDesc(&desc);
+	picture->width = static_cast<float>(desc.Width);
+	picture->height = static_cast<float>(desc.Height);
+	picture->found = outline ? along_outline(picture->grid, o.outline) : find_spots(picture->grid, o.spots);
+	place_picture(video, o, *picture, 0, out);
 }
 
 // 光源ごとに、隠すものとの重なりを調べる
@@ -422,7 +433,7 @@ void move_point(FlareSettings* s, const LightSnapshot& last, int point, float x,
 	}
 }
 
-LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, LightSamplers& samplers, const FlareSettings& s, ID3D11Texture2D* image, const LayerImages& layers, const PinnedPlane& plane, int width, int height) {
+LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, LightSamplers& samplers, const FlareSettings& s, ID3D11Texture2D* image, const LayerImages& layers, const PinnedPlane& plane, int width, int height, PictureLights* picture) {
 	LightSnapshot out;
 	out.width = width;
 	out.height = height;
@@ -435,9 +446,9 @@ LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx,
 		out.lights = space_points(s, out.camera, out.to_image);
 		out.points = space_positions(s);
 		break;
-	case LightKind::Object: resolve_object(video, s.source, &out); break;
+	case LightKind::Object: resolve_object(video, s.source, 0, &out); break;
 	case LightKind::Spots:
-	case LightKind::Outline: resolve_picture(video, ctx, samplers.source, s.source, image, layers, &out); break;
+	case LightKind::Outline: resolve_picture(video, ctx, samplers.source, s.source, image, layers, picture, &out); break;
 	default: out.lights = points(s); break;
 	}
 	shift_lights(&out.lights, s);
@@ -445,6 +456,27 @@ LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx,
 	resolve_occlusion(video, ctx, samplers.occluder, s, image, layers, width, height, &out);
 	finish(&out.lights, s, out.hidden, width, height);
 	return out;
+}
+
+std::vector<LightSource> lights_at(FILTER_PROC_VIDEO* video, const FlareSettings& s, const LightSnapshot& now, const PictureLights& picture, int width, int height) {
+	LightSnapshot out;
+	out.camera = now.camera;
+	out.to_image = now.to_image;
+	switch (s.source.kind) {
+	case LightKind::Space: out.lights = space_points(s, now.camera, now.to_image); break;
+	case LightKind::Object: resolve_object(video, s.source, s.shift, &out); break;
+	case LightKind::Spots: place_picture(video, s.source, picture, s.shift, &out); break;
+	case LightKind::Outline: {
+		PictureLights moved = picture;
+		if (now.found) moved.found = along_outline(picture.grid, s.source.outline); // 「輪郭の位置」が動いているとき
+		place_picture(video, s.source, moved, s.shift, &out);
+		break;
+	}
+	default: out.lights = points(s); break;
+	}
+	shift_lights(&out.lights, s);
+	finish(&out.lights, s, now.hidden, width, height);
+	return out.lights.size() == now.lights.size() ? out.lights : now.lights;
 }
 
 int64_t object_id(FILTER_PROC_VIDEO* video) {

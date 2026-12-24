@@ -2,6 +2,7 @@
 #include "check.h"
 #include "editor/document.h"
 #include "flare/animate.h"
+#include "flare/blur.h"
 #include "flare/camera.h"
 #include "flare/color.h"
 #include "flare/json.h"
@@ -11,6 +12,7 @@
 #include "flare/presets.h"
 #include "flare/react.h"
 #include "flare/sound.h"
+#include <functional>
 #include <cstring>
 #include <cmath>
 #include "flare/source.h"
@@ -1441,7 +1443,112 @@ static void test_entrance() {
 	CHECK(some.size() == 3);
 }
 
+// モーションブラー: 部品ごとの動きの読み取り
+static void test_blur() {
+	CHECK(shutter_keys(10) == 3 && shutter_keys(90) == 3 && shutter_keys(180) == 5 && shutter_keys(360) == 9 && shutter_keys(720) == 17);
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	FrameParams f;
+	f.light[0] = 500; f.light[1] = 400;
+	f.center[0] = 960; f.center[1] = 540;
+	const auto shutter_of = [&](std::shared_ptr<const FlareDef> d, size_t n, const std::function<void(FrameParams*, float)>& move) {
+		Shutter s;
+		for (size_t i = 0; i < n; i++) {
+			s.push_back({ d, f });
+			move(&s.back().frame, static_cast<float>(i) / static_cast<float>(n - 1) - 0.5f);
+		}
+		return s;
+	};
+	const auto same = [](const Instance& a, const Instance& b) {
+		const float *p = reinterpret_cast<const float*>(&a), *q = reinterpret_cast<const float*>(&b);
+		for (size_t i = 0; i < sizeof(Instance) / sizeof(float); i++) if (std::fabs(p[i] - q[i]) > 1e-4f * std::max(std::fabs(q[i]), 1.0f)) return false;
+		return true;
+	};
+	std::vector<Instance> plain, blurred;
+	float length = -1;
+	// 止まっていれば、どのプリセットでも、ふつうに描くのと同じ
+	for (const auto& p : builtin_presets()) {
+		auto d = std::make_shared<FlareDef>();
+		load_flare(p.json, d.get());
+		build_instances(*d, f, color, 1920, 1080, {}, &plain);
+		build_blurred(shutter_of(d, 5, [](FrameParams*, float) {}), color, 1920, 1080, {}, &blurred, 0, 0, &length);
+		// 並びは、ゴーストの順だけが違ってよい
+		size_t found = 0;
+		for (const Instance& a : plain) found += std::any_of(blurred.begin(), blurred.end(), [&](const Instance& b) { return same(a, b); });
+		CHECK(blurred.size() == plain.size() && found == plain.size() && length == 0);
+	}
+
+	auto d = std::make_shared<FlareDef>();
+	d->elements = { make_element(ElementType::Glow), make_element(ElementType::Iris), make_element(ElementType::Glint) };
+	d->elements[1].position = 2; // 光源の反対側。逆向きに同じだけ動く
+	d->elements[2].params[glint::Count] = 7;
+	build_instances(*d, f, color, 1920, 1080, {}, &plain);
+	build_blurred(shutter_of(d, 5, [](FrameParams* f, float t) { f->light[0] += 60 * t; f->light[1] += 20 * t; }), color, 1920, 1080, {}, &blurred, 0, 0, &length);
+	CHECK(plain.size() == 9 && blurred.size() == 9); // まっすぐな動きは分けない
+	CHECK_NEAR(length, std::hypot(60.0, 20.0), 0.5);
+	CHECK_NEAR(blurred[0].motion[0], 60, 0.01);
+	CHECK_NEAR(blurred[0].motion[1], 20, 0.01);
+	CHECK_NEAR(blurred[1].motion[0] * blurred[1].dir[0] - blurred[1].motion[1] * blurred[1].dir[1], -60, 0.01);
+	CHECK_NEAR(blurred[0].pos[0], 500, 0.01);
+	CHECK_NEAR(blurred[0].color[0][0], plain[0].color[0][0], 1e-4);
+	CHECK(blurred[0].lmax[0] >= plain[0].lmax[0] + 30 && blurred[0].lmin[0] <= plain[0].lmin[0] - 30);
+	for (size_t i = 2; i < 9; i++) {
+		// 光の線の向きから見た動きを、画面の向きに戻す
+		const Instance& s = blurred[i];
+		CHECK_NEAR(s.motion[0] * s.dir[0] - s.motion[1] * s.dir[1], 60, 0.02);
+		CHECK_NEAR(s.motion[0] * s.dir[1] + s.motion[1] * s.dir[0], 20, 0.02);
+	}
+	// 回転と大きさ
+	build_blurred(shutter_of(d, 5, [](FrameParams* f, float t) { f->rotation = 8 * t; f->scale = 1 + 0.1f * t; }), color, 1920, 1080, {}, &blurred);
+	CHECK(blurred.size() == 9);
+	CHECK(blurred[0].motion[2] == 0); // 丸い光は回っても変わらない
+	CHECK_NEAR(blurred[2].motion[2], 8 * 3.14159265 / 180, 1e-3);
+	CHECK_NEAR(blurred[2].motion[3], std::log(1.05 / 0.95), 1e-3);
+
+	// 曲がった動きは分ける。明るさの合計は変わらない
+	const auto circle = [](FrameParams* f, float t) { f->light[0] = 960 + 300 * std::cos(t * 1.5f); f->light[1] = 540 + 300 * std::sin(t * 1.5f); };
+	d->elements.resize(1);
+	build_blurred(shutter_of(d, 9, circle), color, 1920, 1080, {}, &blurred);
+	float sum = 0;
+	for (const Instance& s : blurred) sum += s.color[0][0];
+	std::printf("  弧の動きは %zu 個に分ける\n", blurred.size());
+	CHECK(blurred.size() == 4 || blurred.size() == 8);
+	CHECK_NEAR(sum, plain[0].color[0][0], 1e-3);
+	for (size_t i = 1; i < blurred.size(); i++) { // 端がつながっている
+		const Instance &a = blurred[i - 1], &b = blurred[i];
+		CHECK_NEAR(a.pos[0] + a.motion[0] / 2, b.pos[0] - b.motion[0] / 2, 0.05);
+		CHECK_NEAR(a.pos[1] + a.motion[1] / 2, b.pos[1] - b.motion[1] / 2, 0.05);
+	}
+	// スクリーンは、重ねて1回分になるように薄くする
+	auto screen = std::make_shared<FlareDef>(*d);
+	screen->elements[0].blend = BlendMode::Screen;
+	build_blurred(shutter_of(screen, 9, circle), color, 1920, 1080, {}, &blurred);
+	CHECK_NEAR(blurred[0].screen * static_cast<float>(blurred.size()), 1, 1e-5);
+	CHECK_NEAR(blurred[0].color[0][0], plain[0].color[0][0], 1e-3);
+
+	// 途中から出る要素は、出ている間の分だけ明るい
+	build_blurred(shutter_of(d, 5, [](FrameParams* f, float t) { if (t < 0) f->brightness = 0; }), color, 1920, 1080, {}, &blurred);
+	CHECK(blurred.size() == 1);
+	CHECK_NEAR(blurred[0].color[0][0], plain[0].color[0][0] * 0.625, 1e-3); // 5か所のうち後ろの3か所(端は半分)
+	build_blurred(shutter_of(d, 5, [](FrameParams* f, float) { f->brightness = 0; }), color, 1920, 1080, {}, &blurred);
+	CHECK(blurred.empty());
+	build_blurred({}, color, 1920, 1080, {}, &blurred);
+	CHECK(blurred.empty());
+	// 画面の外から飛び込む光も描く
+	build_blurred(shutter_of(d, 5, [](FrameParams* f, float t) { f->light[0] = -3000 + 5000 * t; f->light[1] = 500; }), color, 1920, 1080, {}, &blurred);
+	CHECK(blurred.size() == 1);
+
+	// 多すぎる要素でも上限を超えない
+	auto many = std::make_shared<FlareDef>();
+	for (int i = 0; i < 20; i++) {
+		many->elements.push_back(make_element(ElementType::SpikeBall));
+		many->elements.back().params[spike_ball::Count] = 1000;
+	}
+	build_blurred(shutter_of(many, 5, circle), color, 1920, 1080, {}, &blurred);
+	CHECK(blurred.size() > kMaxInstances / 2 && blurred.size() <= kMaxBlurred);
+}
+
 int main() {
+	test_blur();
 	test_entrance();
 	test_rhythm();
 	test_sound();

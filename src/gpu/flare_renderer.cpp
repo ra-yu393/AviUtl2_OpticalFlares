@@ -434,7 +434,8 @@ ID3D11ShaderResourceView* FlareRenderer::baked_dirt(ID3D11DeviceContext* ctx, si
 	}
 	if (d->used != renders_) d->seen++;
 	d->used = renders_;
-	if (d->seen < 2) return nullptr;
+	// 光の動きをいくつかに分けて描くときは、同じ模様を何度も使うので、すぐに焼く
+	if (d->seen < 2 && !(blur_length_ > 0)) return nullptr;
 	if (!d->baked.tex) {
 		if (!make_target(&d->baked, light.w, light.h, D3D11_BIND_RENDER_TARGET, DXGI_FORMAT_R16_FLOAT)) {
 			d->seen = -600; // しばらく試さない
@@ -502,7 +503,7 @@ bool FlareRenderer::draw_elements(ID3D11DeviceContext* ctx, const ColorSetup& co
 		const Instance& a = instances_[i];
 		Family family = family_of(a.type);
 		size_t j = i + 1;
-		while (j < instances_.size() && instances_[j].screen == a.screen && (instances_[j].media == a.media || (instances_[j].media < 0 && a.media < 0)) && dirt[j] == dirt[i] && family_of(instances_[j].type) == family) j++;
+		while (j < instances_.size() && (instances_[j].screen > 0) == (a.screen > 0) && (instances_[j].media == a.media || (instances_[j].media < 0 && a.media < 0)) && dirt[j] == dirt[i] && family_of(instances_[j].type) == family) j++;
 		if (dirt[i]) {
 			family = Family::DirtBaked;
 			ctx->PSSetShaderResources(0, 1, &dirt[i]);
@@ -512,7 +513,7 @@ bool FlareRenderer::draw_elements(ID3D11DeviceContext* ctx, const ColorSetup& co
 			ID3D11ShaderResourceView* srv = media_.view(static_cast<int>(a.media));
 			ctx->PSSetShaderResources(0, 1, &srv);
 		}
-		ctx->OMSetBlendState(a.screen > 0.5f ? blend_screen_.Get() : blend_add_.Get(), bf, 0xffffffff);
+		ctx->OMSetBlendState(a.screen > 0 ? blend_screen_.Get() : blend_add_.Get(), bf, 0xffffffff);
 		ctx->DrawInstanced(4, static_cast<UINT>(j - i), 0, static_cast<UINT>(i));
 		i = j;
 	}
@@ -718,7 +719,7 @@ bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, co
 	return false;
 }
 
-bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path) {
+bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path, const Shutter* shutter) {
 	if (path) *path = L"なし";
 	if (!ready_ || !dst) return false;
 	D3D11_TEXTURE2D_DESC desc = {};
@@ -726,8 +727,8 @@ bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const
 	const float chroma = std::max(def.global.chroma, 0.0f);
 	if (desc.SampleDesc.Count != 1 || !plan(static_cast<int>(desc.Width), static_cast<int>(desc.Height), chroma, finish.quality)) return false;
 
-	FrameParams f = frame;
-	if (plan_.scale != 1.0f) {
+	const auto to_work = [&](FrameParams f) {
+		if (plan_.scale == 1.0f) return f;
 		for (int k = 0; k < 2; k++) {
 			f.light[k] *= plan_.scale;
 			f.center[k] *= plan_.scale;
@@ -739,9 +740,20 @@ bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const
 				l.y *= plan_.scale;
 			}
 		}
-	}
+		return f;
+	};
 	const ColorSetup color = make_color_setup(finish.input_space, finish.work_space);
-	build_instances(def, f, color, plan_.width, plan_.height, media_.prepare(ctx, def, frame.time, media), &instances_, static_cast<float>(plan_.margin_x), static_cast<float>(plan_.margin_y));
+	const std::vector<MediaInfo>& pictures = media_.prepare(ctx, def, frame.time, media);
+	const float margin_x = static_cast<float>(plan_.margin_x), margin_y = static_cast<float>(plan_.margin_y);
+	blur_length_ = 0;
+	if (shutter && shutter->size() > 1) {
+		Shutter keys = *shutter;
+		for (ShutterKey& k : keys) k.frame = to_work(std::move(k.frame));
+		build_blurred(keys, color, plan_.width, plan_.height, pictures, &instances_, margin_x, margin_y, &blur_length_);
+		blur_length_ /= plan_.scale;
+	} else {
+		build_instances(def, to_work(frame), color, plan_.width, plan_.height, pictures, &instances_, margin_x, margin_y);
+	}
 	if (!draw_elements(ctx, color)) return false;
 	// ブルームが作れなくても、光そのものは描く
 	const bool bloom = finish.bloom > 0 && !instances_.empty() && plan_bloom() && run_bloom(ctx, finish, chroma);

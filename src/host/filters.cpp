@@ -75,8 +75,8 @@ const std::wstring& default_data() {
 	return s;
 }
 
-constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
-enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupRhythm, GroupSound, GroupEnter, GroupLeave, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
+constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"モーションブラー", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
+enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupRhythm, GroupSound, GroupEnter, GroupLeave, GroupMotion, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
 
 template <int Group>
 void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
@@ -227,6 +227,11 @@ struct FlareItems {
 	EntranceItems leave = EntranceItems::make(item::kLeave, item::kLeaveList);
 	FILTER_ITEM_BUTTON reset_leave{ L"退場::初期値に戻す", on_reset<GroupLeave> };
 
+	// 360 で、1フレームの間ずっとシャッターが開いている
+	FILTER_ITEM_GROUP group_motion{ kGroups[GroupMotion], false };
+	FILTER_ITEM_TRACK shutter{ item::kShutter, 0.0, 0.0, kMaxShutterAngle, 0.1, L"ぼかさない", 0.5 };
+	FILTER_ITEM_BUTTON reset_motion{ L"モーションブラー::初期値に戻す", on_reset<GroupMotion> };
+
 	FILTER_ITEM_GROUP group_camera{ kGroups[GroupCamera], false };
 	FILTER_ITEM_TRACK depth_size{ item::kDepthSize, 50.0, 0.0, 100.0, 0.1, L"変えない" };
 	FILTER_ITEM_TRACK depth_brightness{ item::kDepthBrightness, 50.0, 0.0, 100.0, 0.1, L"変えない" };
@@ -362,6 +367,7 @@ struct FlareItems {
 		&group_sound, &sound, &sound_layer, &sound_file, &sound_band, &sound_low, &sound_high, &sound_fit, &sound_release, &sound_shift, &sound_to.brightness, &sound_to.scale, &sound_to.knob[0], &sound_to.knob[1], &sound_to.knob[2], &sound_to.knob[3], &reset_sound,
 		&group_enter, &enter.kind, &enter.length, &enter.strength, &enter.ease, &enter.spread, &enter.order, &enter.brightness, &enter.scale, &enter.rotation, &enter.x, &enter.y, &enter.knob[0], &enter.knob[1], &enter.knob[2], &enter.knob[3], &enter.seed, &reset_enter,
 		&group_leave, &leave.kind, &leave.length, &leave.strength, &leave.ease, &leave.spread, &leave.order, &leave.brightness, &leave.scale, &leave.rotation, &leave.x, &leave.y, &leave.knob[0], &leave.knob[1], &leave.knob[2], &leave.knob[3], &leave.seed, &reset_leave,
+		&group_motion, &shutter, &reset_motion,
 		&group_camera, &depth_size, &depth_brightness, &depth_reference, &facing, &spread, &pinned, &reset_camera,
 		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &quality, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
@@ -667,74 +673,76 @@ Quality quality_of(int choice) {
 	return choice == 0 ? Quality::Standard : Quality::Light;
 }
 
-FlareSettings settings_from(const FlareItems& it) {
+// 項目の値から設定を作る。value は、トラックバーの値を読む関数
+template <class Value>
+FlareSettings settings_from(const FlareItems& it, const Value& value) {
 	FlareSettings s;
-	s.light_x = it.light_x.value;
-	s.light_y = it.light_y.value;
-	s.light_z = it.light_z.value;
-	s.center_x = it.center_x.value;
-	s.center_y = it.center_y.value;
-	s.brightness = it.brightness.value;
-	s.scale = it.scale.value;
-	s.rotation = it.rotation.value;
-	s.evolution = it.evolution.value;
-	s.evolution_speed = it.evolution_speed.value;
+	s.light_x = value(it.light_x);
+	s.light_y = value(it.light_y);
+	s.light_z = value(it.light_z);
+	s.center_x = value(it.center_x);
+	s.center_y = value(it.center_y);
+	s.brightness = value(it.brightness);
+	s.scale = value(it.scale);
+	s.rotation = value(it.rotation);
+	s.evolution = value(it.evolution);
+	s.evolution_speed = value(it.evolution_speed);
 	s.tint = { it.color.value.r / 255.0f, it.color.value.g / 255.0f, it.color.value.b / 255.0f };
 	s.colorize = it.color_mode.value == 1;
 	s.finish.output = static_cast<OutputMode>(it.output.value);
 	s.finish.tonemap = static_cast<ToneMap>(it.tonemap.value);
-	s.finish.bloom = static_cast<float>(it.bloom.value / 100.0);
-	s.finish.bloom_radius = static_cast<float>(it.bloom_radius.value / 100.0);
+	s.finish.bloom = static_cast<float>(value(it.bloom) / 100.0);
+	s.finish.bloom_radius = static_cast<float>(value(it.bloom_radius) / 100.0);
 	s.finish.dither = it.dither.value;
 	s.finish.quality = quality_of(it.quality.value);
 	s.finish.input_space = static_cast<InputSpace>(it.input_space.value);
 	s.finish.work_space = static_cast<WorkSpace>(it.work_space.value);
 
-	const auto ratio = [](const FILTER_ITEM_TRACK& t) { return static_cast<float>(t.value / 100.0); };
+	const auto ratio = [&](const FILTER_ITEM_TRACK& t) { return static_cast<float>(value(t) / 100.0); };
 	LightOptions& o = s.source;
 	o.kind = static_cast<LightKind>(it.source.value);
-	o.only = static_cast<int>(it.only.value);
+	o.only = static_cast<int>(value(it.only));
 	o.extra_count = it.extra_count.value;
-	for (int i = 0; i < item::kExtraMax; i++) o.extra[i] = { it.extra[i].x.value, it.extra[i].y.value, it.extra[i].z.value, it.extra[i].brightness.value };
-	o.facing_x = it.facing_x.value;
-	o.facing_y = it.facing_y.value;
-	o.layer = static_cast<int>(it.layer.value);
-	o.offset_x = it.offset_x.value;
-	o.offset_y = it.offset_y.value;
-	o.delay = it.delay.value;
-	o.smooth = it.smooth.value;
-	o.object_size = it.object_size.value;
+	for (int i = 0; i < item::kExtraMax; i++) o.extra[i] = { value(it.extra[i].x), value(it.extra[i].y), value(it.extra[i].z), value(it.extra[i].brightness) };
+	o.facing_x = value(it.facing_x);
+	o.facing_y = value(it.facing_y);
+	o.layer = static_cast<int>(value(it.layer));
+	o.offset_x = value(it.offset_x);
+	o.offset_y = value(it.offset_y);
+	o.delay = value(it.delay);
+	o.smooth = value(it.smooth);
+	o.object_size = value(it.object_size);
 	o.object_alpha = it.object_alpha.value;
-	o.spots = { ratio(it.threshold), static_cast<int>(it.max_spots.value), ratio(it.spacing), ratio(it.spot_color), ratio(it.spot_size) };
+	o.spots = { ratio(it.threshold), static_cast<int>(value(it.max_spots)), ratio(it.spacing), ratio(it.spot_color), ratio(it.spot_size) };
 	o.outline_alpha = it.outline_by.value == 0;
-	o.outline = { ratio(it.outline_threshold), !o.outline_alpha, ratio(it.outline_position), static_cast<int>(it.outline_count.value), it.outline_range.value == 1 };
+	o.outline = { ratio(it.outline_threshold), !o.outline_alpha, ratio(it.outline_position), static_cast<int>(value(it.outline_count)), it.outline_range.value == 1 };
 	o.resolution = std::clamp(it.resolution.value, 16, 512);
 	o.edge = { ratio(it.edge_fade), ratio(it.edge_weaken), ratio(it.edge_width) };
-	o.depth = { ratio(it.depth_size), ratio(it.depth_brightness), static_cast<float>(it.depth_reference.value), ratio(it.facing), static_cast<float>(it.spread.value) };
+	o.depth = { ratio(it.depth_size), ratio(it.depth_brightness), static_cast<float>(value(it.depth_reference)), ratio(it.facing), static_cast<float>(value(it.spread)) };
 	OcclusionOptions& q = s.occlusion;
 	q.kind = static_cast<OcclusionKind>(it.occlusion.value);
-	q.layer = static_cast<int>(it.occlusion_layer.value);
+	q.layer = static_cast<int>(value(it.occlusion_layer));
 	q.radius = ratio(it.occlusion_radius);
 	q.strength = ratio(it.occlusion_strength);
 	q.shrink = ratio(it.occlusion_shrink);
 	q.threshold = ratio(it.occlusion_threshold);
 	q.soft = ratio(it.occlusion_soft);
 	q.depth = it.occlusion_depth.value;
-	s.flicker = { static_cast<FlickerKind>(it.flicker.value), static_cast<float>(it.flicker_speed.value), ratio(it.flicker_amount), ratio(it.flicker_size), ratio(it.flicker_irregular), it.flicker_each.value, static_cast<uint32_t>(it.flicker_seed.value) };
-	for (size_t i = 0; i < s.knobs.size(); i++) s.knobs[i] = static_cast<float>(it.knob[i].value / 100.0);
+	s.flicker = { static_cast<FlickerKind>(it.flicker.value), static_cast<float>(value(it.flicker_speed)), ratio(it.flicker_amount), ratio(it.flicker_size), ratio(it.flicker_irregular), it.flicker_each.value, static_cast<uint32_t>(value(it.flicker_seed)) };
+	for (size_t i = 0; i < s.knobs.size(); i++) s.knobs[i] = static_cast<float>(value(it.knob[i]) / 100.0);
 	const auto response = [&](const FlareItems::ResponseItems& r) {
 		Response to{ ratio(r.brightness), ratio(r.scale), {} };
 		for (size_t i = 0; i < to.knobs.size(); i++) to.knobs[i] = ratio(r.knob[i]);
 		return to;
 	};
 	s.rhythm.params = { static_cast<RhythmKind>(it.rhythm.value), static_cast<RhythmStep>(it.rhythm_step.value), ratio(it.rhythm_shift), ratio(it.rhythm_tail), ratio(it.rhythm_accent), it.rhythm_chain.value };
-	s.rhythm.bpm = it.rhythm_bpm.value;
+	s.rhythm.bpm = value(it.rhythm_bpm);
 	s.rhythm.to = response(it.rhythm_to);
 	SoundOptions& a = s.sound;
 	a.from = static_cast<SoundFrom>(it.sound.value);
-	a.layer = static_cast<int>(it.sound_layer.value);
+	a.layer = static_cast<int>(value(it.sound_layer));
 	if (a.from == SoundFrom::File && it.sound_file.value) a.file = wide_to_utf8(it.sound_file.value);
-	a.params = { static_cast<SoundBand>(std::clamp(it.sound_band.value, 0, static_cast<int>(SoundBand::Count) - 1)), static_cast<float>(it.sound_low.value), static_cast<float>(it.sound_high.value), static_cast<float>(it.sound_release.value), it.sound_shift.value };
+	a.params = { static_cast<SoundBand>(std::clamp(it.sound_band.value, 0, static_cast<int>(SoundBand::Count) - 1)), static_cast<float>(value(it.sound_low)), static_cast<float>(value(it.sound_high)), static_cast<float>(value(it.sound_release)), value(it.sound_shift) };
 	a.to = response(it.sound_to);
 	const auto entrance = [&](const FlareItems::EntranceItems& e) {
 		EntranceParams p{ static_cast<EntranceKind>(e.kind.value), static_cast<float>(e.length.value), ratio(e.strength), ratio(e.ease), ratio(e.spread), static_cast<EntranceOrder>(e.order.value), static_cast<uint32_t>(e.seed.value),
@@ -744,9 +752,106 @@ FlareSettings settings_from(const FlareItems& it) {
 	};
 	s.enter = entrance(it.enter);
 	s.leave = entrance(it.leave);
-	s.twinkle = it.twinkle.value;
-	s.twinkle_speed = it.twinkle_speed.value;
+	s.twinkle = value(it.twinkle);
+	s.twinkle_speed = value(it.twinkle_speed);
+	s.shutter = value(it.shutter);
 	return s;
+}
+FlareSettings settings_from(const FlareItems& it) {
+	return settings_from(it, [](const FILTER_ITEM_TRACK& t) { return t.value; });
+}
+
+//--- モーションブラー ---
+// 移動の付いた項目の値を、今の前後の時刻で読む
+class TrackMotion {
+public:
+	TrackMotion(FILTER_PROC_VIDEO* video, const FlareItems& it) : edit_(video->edit), effect_(video->object->effect_handle) {
+		if (!edit_ || !effect_ || !edit_->get_effect_track_info || !edit_->get_effect_track_value) return;
+		const auto add = [&](const FILTER_ITEM_TRACK& t) {
+			TRACK_INFO info = {};
+			if (edit_->get_effect_track_info(effect_, t.name, &info, sizeof(info)) && info.mode) moves_.push_back({ &t, 0, 0 });
+		};
+		for (const FILTER_ITEM_TRACK* t : { &it.light_x, &it.light_y, &it.light_z, &it.center_x, &it.center_y, &it.brightness, &it.scale, &it.rotation, &it.facing_x, &it.facing_y, &it.offset_x, &it.offset_y, &it.object_size, &it.outline_position }) add(*t);
+		for (const FILTER_ITEM_TRACK& t : it.knob) add(t);
+		for (int i = 0; i < std::min(it.extra_count.value, item::kExtraMax); i++)
+			for (const FILTER_ITEM_TRACK* t : { &it.extra[i].x, &it.extra[i].y, &it.extra[i].z, &it.extra[i].brightness }) add(*t);
+		if (moves_.empty()) return;
+		fps_ = video->scene->rate > 0 && video->scene->scale > 0 ? static_cast<double>(video->scene->rate) / video->scene->scale : 60.0;
+		time_ = video->object->time;
+		now_ = now_from(first_frame(video->object->frame_s));
+		for (Move& m : moves_) m.now = read(m, now_, m.track->value);
+	}
+	bool any() const { return !moves_.empty(); }
+	// 今から seconds だけ離れた時刻にする
+	void seek(double seconds) {
+		for (Move& m : moves_) m.moved = read(m, now_ + seconds * fps_, m.now) - m.now;
+	}
+	double operator()(const FILTER_ITEM_TRACK& t) const {
+		for (const Move& m : moves_) if (m.track == &t) return t.value + m.moved;
+		return t.value;
+	}
+
+private:
+	struct Move { const FILTER_ITEM_TRACK* track; double now, moved; };
+
+	double read(const Move& m, double frame, double fallback) const {
+		double v = 0;
+		return edit_->get_effect_track_value(effect_, m.track->name, frame, &v) && std::isfinite(v) ? v : fallback;
+	}
+	// 値を読むフレーム番号を、シーンの先頭とオブジェクトの先頭のどちらから数えるかは、SDK のヘッダに書かれていない。
+	// 今の値と同じになるほうを使う
+	int first_frame(int frame_s) const {
+		static std::atomic<int> from_scene{ -1 };
+		if (from_scene < 0 && frame_s > 0) {
+			const double at = now_from(frame_s), local = now_from(0);
+			for (const Move& m : moves_) {
+				const double a = std::fabs(read(m, at, 1e9) - m.track->value), b = std::fabs(read(m, local, 1e9) - m.track->value);
+				if (std::fabs(a - b) < 1 || std::min(a, b) > 0.2) continue; // どちらとも言えない
+				from_scene = a < b ? 1 : 0;
+				FINFO(L"トラックバーの値のフレーム番号は、%lsの先頭から数えます", from_scene ? L"シーン" : L"オブジェクト");
+				break;
+			}
+		}
+		return from_scene == 0 ? 0 : frame_s;
+	}
+	double now_from(int first) const { return first + time_ * fps_; }
+
+	EDIT_SECTION* edit_;
+	EFFECT_HANDLE effect_;
+	std::vector<Move> moves_;
+	double fps_ = 60, time_ = 0, now_ = 0;
+};
+
+// シャッターが開いている間の様子。動くものが無ければ空。
+// raw は reacted を通す前、flare はつまみを効かせる前のもの。リズム・音・ちらつき・模様の進行・隠れ具合は、今の時刻のまま止めておく
+Shutter open_shutter(FILTER_PROC_VIDEO* video, const FlareItems& it, const FlareSettings& raw, const FlarePtr& flare, const LightSnapshot& lights, const PictureLights& picture, int width, int height) {
+	if (!(raw.shutter > 0)) return {};
+	// 前後に半分ずつ開く。オブジェクトの始まりより前と、終わりより後には開かない
+	const double half = std::min(raw.shutter, static_cast<double>(kMaxShutterAngle)) / 720 * raw.frame_time;
+	const double from = std::max(-half, -raw.time), to = raw.time_total > 0 ? std::min(half, raw.time_total - raw.time) : half;
+	if (!(to > from)) return {};
+	TrackMotion tracks(video, it);
+	const bool entering = raw.enter.kind != EntranceKind::None && raw.time + from < raw.enter.length;
+	const bool leaving = raw.leave.kind != EntranceKind::None && raw.time_total > 0 && raw.time_total - raw.time - to < raw.leave.length + raw.frame_time;
+	if (!tracks.any() && !entering && !leaving && raw.source.kind != LightKind::Object && !picture.target) return {};
+	Shutter shutter(shutter_keys(static_cast<float>(raw.shutter)));
+	for (size_t i = 0; i < shutter.size(); i++) {
+		const double shift = from + (to - from) * static_cast<double>(i) / static_cast<double>(shutter.size() - 1);
+		tracks.seek(shift);
+		FlareSettings s = settings_from(it, tracks);
+		s.time = raw.time;
+		s.time_total = raw.time_total;
+		s.frame_time = raw.frame_time;
+		s.scene_start = raw.scene_start;
+		s.shift = shift;
+		s.rhythm.sections = raw.rhythm.sections;
+		s.sound.clips = raw.sound.clips;
+		s = reacted(std::move(s));
+		shutter[i].flare = knobs_matter(*flare, s.knobs) ? std::make_shared<const FlareDef>(with_knobs(*flare, s.knobs)) : flare;
+		s.lights = lights_at(video, s, lights, picture, width, height);
+		shutter[i].frame = make_frame(s, width, height, width, height, 1.0f);
+	}
+	return shutter;
 }
 
 // 要素の画像の読み込み元。ほかのオブジェクトの絵は GPU の画像のまま渡し、それ以外は本体のキャッシュから読む
@@ -809,8 +914,10 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	settings.frame_time = 1 / fps;
 	settings.scene_start = video->object->frame_s / fps;
 	find_tempo_and_sound(video->edit, &settings, settings.scene_start + settings.time, 0);
+	const FlareSettings raw = settings;
 	settings = reacted(std::move(settings));
-	FlarePtr flare = g_cache.get(it.data.value);
+	const FlarePtr original = g_cache.get(it.data.value);
+	FlarePtr flare = original;
 	if (knobs_matter(*flare, settings.knobs)) flare = std::make_shared<const FlareDef>(with_knobs(*flare, settings.knobs));
 	const PinnedPlane plane = is_object && it.pinned.value ? pin_to_screen(video) : PinnedPlane{};
 	capture_background(video, tex, is_object);
@@ -821,7 +928,9 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	const bool measure = diag && it.gpu_time.value;
 	const wchar_t* path = L"";
 	size_t instances = 0;
+	float blur = 0;
 	LightSnapshot lights;
+	PictureLights picture;
 	{
 		std::lock_guard<std::mutex> lock(entry->mutex);
 		ComPtr<ID3D11DeviceContext> ctx;
@@ -829,16 +938,18 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		StateGuard guard(ctx.Get());
 		FlareRenderer& r = entry->renderer;
 		if (measure) r.timer().begin(ctx.Get());
-		lights = resolve_lights(video, ctx.Get(), entry->samplers, settings, is_object ? nullptr : tex, layers, plane, w, h);
+		lights = resolve_lights(video, ctx.Get(), entry->samplers, settings, is_object ? nullptr : tex, layers, plane, w, h, &picture);
 		settings.lights = lights.lights;
 		const FrameParams frame = make_frame(settings, w, h, w, h, 1.0f);
-		r.render(ctx.Get(), tex, *flare, frame, settings.finish, &media, &path); // 失敗しても後ろの処理は止めない
+		const Shutter shutter = open_shutter(video, it, raw, original, lights, picture, w, h);
+		r.render(ctx.Get(), tex, *flare, frame, settings.finish, &media, &path, &shutter); // 失敗しても後ろの処理は止めない
 		if (measure) {
 			r.timer().end(ctx.Get());
 			r.timer().collect(ctx.Get());
 			g_last_gpu_ms = r.timer().average_ms();
 		}
 		instances = r.instance_count();
+		blur = r.blur_length();
 	}
 	{
 		std::lock_guard<std::mutex> lock(g_info_mutex);
@@ -848,7 +959,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 			FINFO(L"%ls 合成の方式: %ls", label, path);
 		}
 		if (diag && it.log_camera.value) update_camera_info(video, info);
-		if (measure && ++info.frames % 60 == 0) FINFO(L"GPU時間(平均): %.3f ms (%dx%d 品質 %ls 四角形 %zu個)", g_last_gpu_ms.load(), w, h, settings.finish.quality == Quality::Light ? L"軽い" : L"標準", instances);
+		if (measure && ++info.frames % 60 == 0) FINFO(L"GPU時間(平均): %.3f ms (%dx%d 品質 %ls 四角形 %zu個 ぶれ %.1f px)", g_last_gpu_ms.load(), w, h, settings.finish.quality == Quality::Light ? L"軽い" : L"標準", instances, blur);
 	}
 	if (needs_snapshot(settings)) remember_lights(video, lights);
 	if (video->anchor) set_anchors<Items>(video->anchor, settings, lights, plane);
@@ -921,7 +1032,7 @@ FrameParams make_frame(const FlareSettings& s, int width, int height, int out_wi
 			l.scale *= gain(s.rhythm.to.scale, level);
 		}
 	}
-	f.entrance = { s.enter, s.leave, entrance_time(s.enter, s.leave, s.time, s.time_total, s.frame_time) };
+	f.entrance = { s.enter, s.leave, entrance_time(s.enter, s.leave, s.time + s.shift, s.time_total, s.frame_time) };
 	f.twinkle = static_cast<float>(s.twinkle / 100.0);
 	f.twinkle_phase = s.time * s.twinkle_speed;
 	f.unit = static_cast<float>(std::min(width, height)) * zoom;

@@ -40,9 +40,12 @@ struct Builder {
 	const std::vector<MediaInfo>& media;
 	const ColorSetup& color;
 	float width, height;
-	std::vector<Instance>* out;
+	std::vector<Instance>* out; // 画面にかかるものだけを入れる
+	std::vector<Piece>* pieces; // あれば out の代わりに、すべてを番号付きで入れる
 	float margin_x, margin_y; // 画面の外に足して描く幅
 	float list = 0, light = 0; // 登場と退場の順番: 要素の一覧と光源の中での場所(0〜1)
+	uint64_t owner = 0;        // 光源と要素の番号(Piece::id の上のほう)
+	mutable uint32_t piece = 0; // 要素の中での番号
 
 	Vec3 tint_linear{};
 
@@ -138,7 +141,7 @@ struct Builder {
 
 	// fine は、形のいちばん細かい所の大きさ(ピクセル)
 	void push(Instance s, float gain = 1.0f, float fine = 1000.0f) const {
-		if (out->size() >= kMaxInstances) return;
+		if ((pieces ? pieces->size() : out->size()) >= kMaxInstances) return;
 		// 色収差で外へ広がる分だけ四角形を広げる
 		for (int k = 0; k < 2; k++) {
 			s.lmin[k] *= 1.0f + s.chroma;
@@ -153,14 +156,11 @@ struct Builder {
 			}
 		}
 		// 画面にかからないものは描かない
-		const float cx = (s.lmin[0] + s.lmax[0]) * 0.5f, cy = (s.lmin[1] + s.lmax[1]) * 0.5f;
-		const float hx = (s.lmax[0] - s.lmin[0]) * 0.5f, hy = (s.lmax[1] - s.lmin[1]) * 0.5f;
-		const float x = s.pos[0] + cx * s.dir[0] - cy * s.dir[1], y = s.pos[1] + cx * s.dir[1] + cy * s.dir[0];
-		const float bx = std::fabs(hx * s.dir[0]) + std::fabs(hy * s.dir[1]), by = std::fabs(hx * s.dir[1]) + std::fabs(hy * s.dir[0]);
-		if (!(hx > 0) || !(hy > 0) || x + bx < -margin_x || y + by < -margin_y || x - bx > width + margin_x || y - by > height + margin_y) return;
+		if (!pieces && !on_screen(s, width, height, margin_x, margin_y)) return;
 		for (auto& c : s.color)
 			for (int k = 0; k < 3; k++) c[k] *= gain;
-		out->push_back(s);
+		if (pieces) pieces->push_back({ owner | piece, s });
+		else out->push_back(s);
 	}
 
 	// 光の線1本。two_sided なら中心から両側へ伸びる
@@ -283,6 +283,7 @@ struct Builder {
 	}
 
 	void element(const Element& e) const {
+		piece = 0;
 		const float vx = f.center[0] - f.light[0], vy = f.center[1] - f.light[1];
 		const float unit = f.unit * (e.follow_scale ? f.scale * global.scale : 1.0f);
 		const float axis = std::atan2(vy, vx);
@@ -364,6 +365,7 @@ struct Builder {
 				const float jitter = (random01(e.seed, n, 1) - 0.5f) * p[glint::AngleRandom];
 				const float a = (static_cast<float>(i) + jitter) / static_cast<float>(count) * 2.0f * kPi;
 				float wx, wy;
+				piece = n;
 				const float length = half * spoke(a, &wx, &wy) * (1.0f - p[glint::LengthRandom] * animated(e, n, 2)) * twinkle(e, n, 0.6f);
 				const float gain = (1.0f - p[glint::BrightRandom] * animated(e, n, 3)) * twinkle(e, n) * arc_gain(s, a);
 				ray(s, wx, wy, length, p[glint::Thickness] * half, p[glint::Taper], p[glint::Falloff], false, gain);
@@ -379,6 +381,7 @@ struct Builder {
 				const float length = half * ax * (i == 0 ? 1.0f : 1.0f - p[streak::LengthRandom] * random01(e.seed, n, 2));
 				const float gain = i == 0 ? 1.0f : 1.0f - p[streak::BrightRandom] * random01(e.seed, n, 3);
 				const Instance s = base(e, x - off * sa, y + off * ca, Shape::Ray, whole);
+				piece = n;
 				ray(s, ca, sa, length, p[streak::Thickness] * half * ay, p[streak::Taper], p[streak::Falloff], true, gain);
 			}
 			break;
@@ -397,6 +400,7 @@ struct Builder {
 				for (int i = 0; i < count; i++) {
 					const float ra = angle + static_cast<float>(i) / static_cast<float>(count) * 2 * kPi;
 					const float length = size * (1.0f - p[multi_glint::LengthRandom] * random(n * 64 + static_cast<uint32_t>(i), 6));
+					piece = n * 256 + static_cast<uint32_t>(i);
 					ray(s, std::cos(ra), std::sin(ra), length, p[multi_glint::Thickness] * size, p[multi_glint::Taper], p[multi_glint::Falloff], false, bright);
 				}
 			}
@@ -435,6 +439,7 @@ struct Builder {
 				set_color_gain(s, rainbow(random(n, 3)), p[multi_iris::HueRandom]);
 				const float k = (1.0f - p[multi_iris::SizeRandom] * random(n, 4)) * b.size;
 				const float turn = angle + b.turn + p[multi_iris::RotationRandom] * random(n, 5) * 2 * kPi;
+				piece = n;
 				iris(e, s, half * ax * k * stretch, half * ay * k / stretch, std::cos(turn), std::sin(turn), 1.0f - p[multi_iris::BrightRandom] * random(n, 6), n);
 			}
 			break;
@@ -451,6 +456,7 @@ struct Builder {
 				tinted.gradient = lens::ghost_gradient(e, g);
 				Instance s = base(tinted, ix, iy, Shape::Iris, b);
 				s.chroma *= lens::ghost_chroma(g);
+				piece = static_cast<uint32_t>(g.first * 256 + g.second); // 並びは光源の位置で変わるので、はね返る面で見分ける
 				if (g.clip_radius > 0) {
 					// 縁の影の中心を、回す前の要素の座標にする
 					const float lx = -vx / reach * g.clip_center, ly = -vy / reach * g.clip_center, ct = std::cos(turn), st = std::sin(turn);
@@ -481,6 +487,7 @@ struct Builder {
 				s.arc = -1;
 				set_color_gain(s, rainbow(random(n, 3)), p[orbs::HueRandom]);
 				const float size = p[orbs::OrbSize] * unit * 0.5f * (1.0f - p[orbs::SizeRandom] * random(n, 4)) * b.size;
+				piece = n;
 				iris(e, s, size * stretch, size / stretch, std::cos(turn), std::sin(turn), light * (1.0f - p[orbs::BrightRandom] * animated(e, n, 5)), n);
 			}
 			break;
@@ -497,6 +504,7 @@ struct Builder {
 				// ばらつきは2乗して、強く光る粒を少なくする
 				const float b = (1.0f - p[sparkle::BrightRandom] * animated(e, n, 3)) * twinkle(e, n);
 				const float length = p[sparkle::Length] * half * (1.0f - p[sparkle::LengthRandom] * random(n, 4));
+				piece = n;
 				ray(s, wx, wy, length, p[sparkle::Thickness] * half, 1.0f, 1.0f, true, b * b * std::exp(-p[sparkle::Falloff] * r) * arc_gain(s, a));
 			}
 			break;
@@ -524,6 +532,7 @@ struct Builder {
 				float wx, wy;
 				const float k = spoke(a, &wx, &wy) * half;
 				Instance s = base(e, x + wx * k * inner, y + wy * k * inner, Shape::Ray, whole);
+				piece = n;
 				const float length = k * (1.0f - inner) * (1.0f - p[spike_ball::LengthRandom] * animated(e, n, 2)) * twinkle(e, n, 0.6f);
 				const float gain = (1.0f - p[spike_ball::BrightRandom] * animated(e, n, 3)) * twinkle(e, n) * arc_gain(s, a);
 				ray(s, wx, wy, length, p[spike_ball::Thickness] * half, p[spike_ball::Taper], p[spike_ball::Falloff], false, gain);
@@ -553,6 +562,7 @@ struct Builder {
 				s.dir[0] = ca; s.dir[1] = sa;
 				const float hy = p[stripe::Thickness] * half * ay * (1.0f - p[stripe::WidthRandom] * random(n, 1));
 				const float drawn = std::max(hy, 1.0f); // 1ピクセルより細い線は、その分だけ暗くする
+				piece = n;
 				s.lmax[0] = s.p[0] = half * ax;
 				s.lmax[1] = s.p[1] = drawn;
 				s.lmin[0] = -s.lmax[0]; s.lmin[1] = -s.lmax[1];
@@ -596,24 +606,36 @@ int find_media(const std::vector<MediaInfo>& media, const Element& e) {
 	return -1;
 }
 
-void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out, float margin_x, float margin_y) {
-	out->clear();
+bool on_screen(const Instance& s, float width, float height, float margin_x, float margin_y) {
+	const float cx = (s.lmin[0] + s.lmax[0]) * 0.5f, cy = (s.lmin[1] + s.lmax[1]) * 0.5f;
+	const float hx = (s.lmax[0] - s.lmin[0]) * 0.5f, hy = (s.lmax[1] - s.lmin[1]) * 0.5f;
+	const float x = s.pos[0] + cx * s.dir[0] - cy * s.dir[1], y = s.pos[1] + cx * s.dir[1] + cy * s.dir[0];
+	const float bx = std::fabs(hx * s.dir[0]) + std::fabs(hy * s.dir[1]), by = std::fabs(hx * s.dir[1]) + std::fabs(hy * s.dir[0]);
+	return hx > 0 && hy > 0 && x + bx >= -margin_x && y + by >= -margin_y && x - bx <= width + margin_x && y - by <= height + margin_y;
+}
+
+namespace {
+
+// out か pieces のどちらかに入れる
+void build(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out, std::vector<Piece>* pieces, float margin_x, float margin_y) {
 	if (!(frame.brightness > 0) || !(frame.scale > 0) || !(frame.unit > 0)) return;
 	const bool solo = std::any_of(def.elements.begin(), def.elements.end(), [](const Element& e) { return e.visible && e.solo; });
 	const auto shown = [solo](const Element& e) { return e.visible && (!solo || e.solo) && e.brightness > 0; };
 	const auto count = std::count_if(def.elements.begin(), def.elements.end(), shown);
-	const auto draw = [&](const FrameParams& f, float light) {
-		Builder b{ f, def.global, media, color, static_cast<float>(width), static_cast<float>(height), out, margin_x, margin_y };
+	const auto draw = [&](const FrameParams& f, float light, size_t index) {
+		Builder b{ f, def.global, media, color, static_cast<float>(width), static_cast<float>(height), out, pieces, margin_x, margin_y };
 		b.tint_linear = b.work(f.tint);
 		b.light = light;
 		int n = 0;
-		for (const Element& e : def.elements) {
+		for (size_t i = 0; i < def.elements.size(); i++) {
+			const Element& e = def.elements[i];
 			if (!shown(e)) continue;
+			b.owner = static_cast<uint64_t>(index) << 48 | static_cast<uint64_t>(i) << 32;
 			b.list = count > 1 ? static_cast<float>(n++) / static_cast<float>(count - 1) : 0.0f;
 			b.element(e);
 		}
 	};
-	if (!frame.lights) { draw(frame, 0); return; }
+	if (!frame.lights) { draw(frame, 0, 0); return; }
 	FrameParams f = frame;
 	f.lights.reset();
 	const size_t lights = frame.lights->size();
@@ -625,8 +647,20 @@ void build_instances(const FlareDef& def, const FrameParams& frame, const ColorS
 		f.brightness = frame.brightness * l.brightness;
 		f.scale = frame.scale * l.scale;
 		for (size_t k = 0; k < 3; k++) f.tint[k] = frame.tint[k] * l.tint[k];
-		draw(f, lights > 1 ? static_cast<float>(i) / static_cast<float>(lights - 1) : 0.0f);
+		draw(f, lights > 1 ? static_cast<float>(i) / static_cast<float>(lights - 1) : 0.0f, i);
 	}
+}
+
+} // namespace
+
+void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out, float margin_x, float margin_y) {
+	out->clear();
+	build(def, frame, color, width, height, media, out, nullptr, margin_x, margin_y);
+}
+
+void build_pieces(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Piece>* out, float margin_x, float margin_y) {
+	out->clear();
+	build(def, frame, color, width, height, media, nullptr, out, margin_x, margin_y);
 }
 
 } // namespace flare

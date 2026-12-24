@@ -242,6 +242,7 @@ bool read_focus_values(FocusValues* out) {
 		track(item::kRotation, &s.rotation);
 		track(item::kEvolution, &s.evolution);
 		track(item::kEvolutionSpeed, &s.evolution_speed);
+		track(item::kShutter, &s.shutter);
 		for (size_t i = 0; i < s.knobs.size(); i++) {
 			double knob = 0;
 			track(item::kKnob[i], &knob);

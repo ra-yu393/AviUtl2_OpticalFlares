@@ -395,7 +395,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"モーションブラー", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -543,6 +543,68 @@ int main(int argc, char** argv) {
 		CHECK(errors == 0);
 	}
 
+	// モーションブラー: 光源X が1フレームに 60 ずつ動く。オブジェクトはシーンの 90 フレーム目から
+	{
+		scene.rate = 30; scene.scale = 1;
+		object.time_total = 2;
+		object.frame_s = 90;
+		video.edit = &edit;
+		object.effect_handle = fake_object();
+		static int track_reads;
+		static const wchar_t* moving;
+		static double speed;
+		moving = L"基本::光源X"; speed = 60; track_reads = 0;
+		edit.get_effect_track_info = [](EFFECT_HANDLE, LPCWSTR item, TRACK_INFO* t, int) { *t = TRACK_INFO{}; if (!wcscmp(item, moving)) t->mode = L"直線移動"; return true; };
+		edit.get_effect_track_value = [](EFFECT_HANDLE, LPCWSTR item, double frame, double* v) { track_reads++; *v = !wcscmp(item, L"基本::光源X") ? -100 + speed * (frame - 100) : 0; return frame >= 90 && frame < 150; };
+		data->value = LR"({"schema":1,"elements":[{"type":"iris","size":0.06,"brightness":0.4}]})";
+		const auto shot = [&](double t, int x, int y = 130) { object.time = t; object.frame = static_cast<int>(t * 30 + 0.5); lx->value = moving && !wcscmp(moving, L"基本::光源X") ? -100 + speed * (object.frame_s + t * 30 - 100) : -100; CHECK(filters[0]->func_proc_video(&video)); return pixel(x, y); };
+		const auto row = [&] { std::vector<int> v; for (int x = 160; x <= 280; x += 15) v.push_back(pixel(x, 130)); return v; };
+		const double now = 10 / 30.0; // シーンの 100 フレーム目。光源は (220, 130)
+		const int sharp = shot(now, 220), beside = pixel(205, 130);
+		CHECK(sharp > 100 && beside < 20 && track_reads == 0); // 使わないときは調べない
+		auto* shutter = find_item<FILTER_ITEM_TRACK>(filters[0], L"モーションブラー::シャッター角度");
+		CHECK(shutter->value == 0);
+		shutter->value = 360;
+		const int middle = shot(now, 220);
+		const std::vector<int> smear = row();
+		std::printf("  モーションブラー: 止めた絵 %d・%d、360 度", sharp, beside);
+		for (int v : smear) std::printf(" %d", v);
+		std::printf("\n");
+		CHECK(track_reads > 5 && middle < sharp - 20 && middle > 30);
+		CHECK(std::abs(pixel(200, 130) - middle) <= 4 && std::abs(pixel(240, 130) - middle) <= 4); // むらのない1本の帯になる
+		CHECK(pixel(170, 130) < 10 && pixel(270, 130) < 10 && pixel(220, 150) < 10);
+		CHECK(anchor_at[0] == -100); // アンカーは今の時刻の位置
+		shutter->value = 180; // 半分の長さ
+		CHECK(shot(now, 220) > middle + 10 && pixel(186, 130) < 10 && pixel(210, 130) > 30);
+		// オブジェクトの始まりより前と、終わりより後の動きは入れない
+		shutter->value = 360;
+		shot(0, 0);
+		moving = L""; // 動く項目が無ければ、くっきりしたまま
+		CHECK(shot(now, 220) == sharp && pixel(205, 130) == beside);
+		// 登場の動きもぼける
+		auto* enter = find_item<FILTER_ITEM_SELECT>(filters[0], L"登場::動き");
+		auto *from = find_item<FILTER_ITEM_TRACK>(filters[0], L"登場::始まりのX"), *from_bright = find_item<FILTER_ITEM_TRACK>(filters[0], L"登場::始まりの明るさ"), *from_scale = find_item<FILTER_ITEM_TRACK>(filters[0], L"登場::始まりの大きさ");
+		enter->value = 1; from->value = -600; from_bright->value = 100; from_scale->value = 100;
+		int widest[2] = {};
+		for (int k = 0; k < 2; k++) {
+			shutter->value = k ? 360 : 0;
+			shot(10 / 30.0, 0);
+			for (int x = 0; x < 640; x++) widest[k] += pixel(x, 130) > 20;
+		}
+		std::printf("  登場の動き: ぼけの幅 %d → %d\n", widest[0], widest[1]);
+		CHECK(widest[0] > 5 && widest[1] > widest[0] + 15);
+		CHECK(shot(1, 220) == sharp); // 登場が終われば止まっている
+		enter->value = 0; from->value = 0; from_bright->value = 0; from_scale->value = 50;
+		shutter->value = 0;
+		CHECK(shot(now, 220) == sharp);
+		object.time = 0; object.frame = 0; object.time_total = 0; object.frame_s = 0;
+		object.effect_handle = nullptr;
+		video.edit = nullptr;
+		lx->value = -100;
+		data->value = normal_data;
+		CHECK(errors == 0);
+	}
+
 	// 光源の種類
 	auto* source = find_item<FILTER_ITEM_SELECT>(filters[0], L"光源::種類");
 	auto* extra = find_item<FILTER_ITEM_SELECT>(filters[0], L"光源::追加の数");
@@ -575,6 +637,23 @@ int main(int argc, char** argv) {
 	source->value = 1;
 	run();
 	CHECK(pixel(420, 230) > 240 && pixel(220, 130) < 200 && anchors == 3);
+	{
+		// 対象のオブジェクトの動き(1秒に 100)も、モーションブラーでぼける
+		data->value = LR"({"schema":1,"elements":[{"type":"iris","size":0.06,"brightness":0.4}]})";
+		scene.rate = 2; scene.scale = 1; // 1フレームに 50
+		auto* shutter = find_item<FILTER_ITEM_TRACK>(filters[0], L"モーションブラー::シャッター角度");
+		object.time = 5;
+		run();
+		const int sharp = pixel(420, 230), beside = pixel(438, 230);
+		shutter->value = 360;
+		run();
+		std::printf("  対象の動き: くっきり %d・%d、ぼかす %d・%d\n", sharp, beside, pixel(420, 230), pixel(438, 230));
+		CHECK(beside < 15 && pixel(438, 230) > 30 && pixel(402, 230) > 30 && pixel(420, 230) < sharp - 20);
+		shutter->value = 0;
+		object.time = 0;
+		scene.rate = 30;
+		data->value = normal_data;
+	}
 	find_item<FILTER_ITEM_TRACK>(filters[0], L"光源::遅れ(秒)")->value = 2;
 	run();
 	CHECK(pixel(220, 230) > 240 && pixel(420, 230) < 200);
@@ -1185,6 +1264,20 @@ int main(int argc, char** argv) {
 	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
 	pump(300);
 	CHECK(errors == 0);
+
+	// 窓からシャッター角度を選ぶ
+	click(700, 663); // 「登場」を閉じる
+	pump(300);
+	click(700, 719); // 「モーションブラー」の見出し
+	pump(300);
+	click(700, 777); // 「映画 (180 度)」
+	pump(300);
+	std::printf("  シャッター角度 %s\n", values[L"モーションブラー::シャッター角度"].c_str());
+	if (argc > 12) pump(std::atoi(argv[12]) * 1000);
+	CHECK(values[L"モーションブラー::シャッター角度"] == "180.00");
+	values.erase(L"モーションブラー::シャッター角度");
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
 
 	// ほかのオブジェクトの絵を使う要素: 本体が描いたときの写しを、窓のプレビューでも使う
 	const std::string before_layer = values[L"フレア::データ"];
