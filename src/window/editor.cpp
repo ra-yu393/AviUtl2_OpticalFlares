@@ -284,15 +284,44 @@ const FlareDef& Editor::shown_flare() const {
 	return trying_ ? trial_ : show_compare_ && has_compare_ ? compare_ : doc_.flare();
 }
 
+namespace {
+constexpr double kWatchBefore = 0.4, kWatchAfter = 0.8; // 登場・退場だけを見るときの、前後の間(秒)
+}
+
+void Editor::play(Watch what) {
+	playing_ = !playing_ || watch_ != what;
+	watch_ = what;
+	play_time_ = 0;
+}
+
+double Editor::play_moment() const {
+	const host::FlareSettings& s = focus_.settings;
+	const bool enter = s.enter.kind != EntranceKind::None, leave = s.leave.kind != EntranceKind::None && s.time_total > 0;
+	if (watch_ == Watch::Enter && enter) return std::fmod(play_time_, s.enter.length + kWatchAfter);
+	if (watch_ == Watch::Leave && leave) {
+		const double before = std::min(s.leave.length + kWatchBefore, s.time_total);
+		return s.time_total - before + std::fmod(play_time_, before + kWatchAfter);
+	}
+	const double t = s.time + play_time_;
+	return (enter || leave) && s.time_total > 0 ? std::fmod(t, s.time_total) : t; // 終わりまで来たら、登場から繰り返す
+}
+
 View Editor::make_view(const FlareDef& flare) {
 	View v;
 	v.flare = &flare;
 	v.settings = focus_.settings;
 	if (playing_) {
-		v.settings.time += play_time_;
-		if (v.settings.evolution_speed == 0) v.settings.evolution_speed = 30; // 止めてあるフレアも、動きを確かめられるようにする
+		v.settings.time = play_moment();
+		if (v.settings.evolution_speed == 0 && watch_ == Watch::Free) v.settings.evolution_speed = 30; // 止めてあるフレアも、動きを確かめられるようにする
+	} else {
+		// 止めているときは、登場が終わった姿を出す。オブジェクトの先頭でも、見ながら直せるように
+		v.settings.enter.kind = v.settings.leave.kind = EntranceKind::None;
 	}
 	v.settings = host::reacted(std::move(v.settings));
+	if (const auto& shift = v.settings.light_shift; shift[0] != 0 || shift[1] != 0) {
+		if (v.settings.source.kind == host::LightKind::Point || v.settings.source.kind == host::LightKind::Space) host::place_points(&v.settings, focus_.snapshot, focus_.scene_w, focus_.scene_h);
+		else if (v.settings.lights) for (LightSource& l : *v.settings.lights) { l.x += shift[0]; l.y += shift[1]; }
+	}
 	v.scene_w = focus_.scene_w;
 	v.scene_h = focus_.scene_h;
 	if (background_ != Background::Black && picture_.width > 0) {
@@ -581,8 +610,8 @@ void Editor::preview_panel() {
 	}
 	ImGui::SameLine();
 	if (icon_button("##play", playing_ ? Icon::Stop : Icon::Play, true, playing_ ? "止める" : "「進行」で動く様子を、プレビューの中だけで再生する", ImGui::GetFrameHeight())) {
-		playing_ = !playing_;
-		play_time_ = 0;
+		if (playing_) playing_ = false;
+		else play(Watch::Free);
 	}
 	same_line_if_fits(button_width("別ウィンドウ"));
 	if (ImGui::Button("別ウィンドウ")) defer([this] {
@@ -1155,6 +1184,8 @@ void Editor::global_properties() {
 		flicker_properties();
 		rhythm_properties();
 		sound_properties();
+		entrance_properties(false);
+		entrance_properties(true);
 	}
 	const Global base;
 	const RowLinks links{ &def.global.links, &def, "" };
@@ -1463,7 +1494,7 @@ void Editor::sound_properties() {
 		p.band = static_cast<SoundBand>(item_select("音域", item::kSoundBand, item::kSoundBandList, static_cast<int>(p.band)));
 		// 今の音の大きさ。明るい部分が、反応する範囲
 		host::FlareSettings now = focus_.settings;
-		if (playing_) now.time += play_time_;
+		if (playing_) now.time = play_moment();
 		const host::SoundMeter m = host::measure_sound(now);
 		item_label("いまの音");
 		const ImVec2 at = ImGui::GetCursorScreenPos(), size(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight());
@@ -1488,6 +1519,88 @@ void Editor::sound_properties() {
 		tooltip("プラスで、先の音に反応する");
 		response_rows(&o.to, item::kSoundBrightness, item::kSoundScale, item::kSoundKnob);
 		if (o.clips.empty()) item_note(o.from == SoundFrom::File ? "ファイルを選んでください" : "このフレームの近くに、音声ファイルのオブジェクトがありません");
+	}
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+// 明るさの移り変わり。順番にずらすときは、最初・真ん中・最後の3つを重ねる
+void Editor::entrance_curve(const EntranceParams& p, bool leaving) {
+	const ImVec2 at = ImGui::GetCursorScreenPos(), size(std::max(ImGui::GetContentRegionAvail().x, 8.0f), ImGui::GetFrameHeight() * g_theme.curve_rows);
+	ImDrawList* dl = ImGui::GetWindowDrawList();
+	dl->AddRectFilled(at, { at.x + size.x, at.y + size.y }, ImGui::GetColorU32(ImGuiCol_FrameBg), g_theme.rounding);
+	const int steps = std::clamp(static_cast<int>(size.x / 2), 16, 400), lines = p.spread > 0 ? 3 : 1;
+	const auto level = [&](float x, float place) {
+		EntranceState s;
+		(leaving ? s.leave : s.enter) = p;
+		(leaving ? s.at.leave : s.at.enter) = leaving ? 1 - x : x;
+		return entrance_gain(s, { p.order == EntranceOrder::Distant ? 1 - place : place, place, place }).brightness;
+	};
+	float top = 1;
+	for (int i = 0; i <= steps; i++) top = std::max(top, level(static_cast<float>(i) / static_cast<float>(steps), 0));
+	const float pad = g_theme.gap * 0.5f;
+	const auto y = [&](float v) { return at.y + size.y - pad - (size.y - pad * 2) * std::min(v / top, 1.0f); };
+	dl->AddLine({ at.x, y(1) }, { at.x + size.x, y(1) }, color32(g_theme.text_dim, 0.35f));
+	for (int k = lines - 1; k >= 0; k--) {
+		std::vector<ImVec2> points;
+		for (int i = 0; i <= steps; i++) {
+			const float x = static_cast<float>(i) / static_cast<float>(steps);
+			points.push_back({ at.x + size.x * x, y(level(x, static_cast<float>(k) * 0.5f)) });
+		}
+		dl->AddPolyline(points.data(), static_cast<int>(points.size()), color32(g_theme.accent, 1 - 0.32f * static_cast<float>(k)), 1.5f);
+	}
+	if (playing_) {
+		const host::FlareSettings& s = focus_.settings;
+		const EntranceTime now = entrance_time(s.enter, s.leave, play_moment(), s.time_total, 0);
+		const float x = leaving ? 1 - now.leave : now.enter;
+		if (x > 0 && x < 1) dl->AddLine({ at.x + size.x * x, at.y }, { at.x + size.x * x, at.y + size.y }, color32(g_theme.text, 0.8f));
+	}
+	ImGui::Dummy(size);
+	tooltip(lines > 1 ? "明るさの移り変わり。濃い線が最初の要素、薄い線が最後の要素。横の線が元の明るさ" : "明るさの移り変わり。横の線が元の明るさ");
+}
+
+void Editor::entrance_properties(bool leaving) {
+	namespace item = host::item;
+	EntranceParams& p = leaving ? focus_.settings.leave : focus_.settings.enter;
+	const item::EntranceNames& n = leaving ? item::kLeave : item::kEnter;
+	if (!plain_header(leaving ? "退場" : "登場", p.kind != EntranceKind::None)) return;
+	ImGui::PushID(leaving ? "leave" : "enter");
+	p.kind = static_cast<EntranceKind>(item_select("動き", n.kind, leaving ? item::kLeaveList : item::kEnterList, static_cast<int>(p.kind)));
+	if (p.kind != EntranceKind::None) {
+		const Watch mine = leaving ? Watch::Leave : Watch::Enter;
+		const auto track = [&](const char* label, const wchar_t* name, float* value, double unit, double min, double max, const char* format, const char* zero, const char* help) {
+			double v = *value * unit;
+			if (item_track(label, name, &v, min, max, format, zero)) *value = static_cast<float>(v / unit);
+			if (help) tooltip(help);
+		};
+		entrance_curve(p, leaving);
+		const bool on = playing_ && watch_ == mine;
+		if (ImGui::Button(on ? "止める" : leaving ? "退場を見る" : "登場を見る", { -1, 0 })) play(mine);
+		tooltip("プレビューの中だけで、繰り返し再生する");
+		track("長さ", n.length, &p.length, 1, 0, 60, "%.2f 秒", "なし", "登場と退場を足してオブジェクトより長いときは、同じ割合で縮める");
+		if (p.kind == EntranceKind::Fade) track("加減速", n.ease, &p.ease, 100, -100, 100, "%+.0f%%", "なめらか", leaving ? "プラスで終わりに速く、マイナスではじめに速く変わる" : "プラスではじめに速く、マイナスであとから速く変わる");
+		else track(p.kind == EntranceKind::Flash ? "光の強さ" : p.kind == EntranceKind::Flicker ? "ちらつきの強さ" : "はずむ強さ", n.strength, &p.strength, 100, 0, 200, "%.0f%%", nullptr, nullptr);
+		if (p.kind == EntranceKind::Flicker) {
+			double seed = p.seed;
+			if (item_track("シード", n.seed, &seed, 0, 9999, "%.0f")) p.seed = static_cast<uint32_t>(std::lround(seed));
+		}
+		track("順番にずらす", n.spread, &p.spread, 100, 0, 100, "%.0f%%", "一緒に", leaving ? "要素を1つずつ順番に消す。全体の長さは変わらない" : "要素を1つずつ順番に出す。全体の長さは変わらない");
+		if (p.spread > 0) {
+			p.order = static_cast<EntranceOrder>(item_select("ずらす順番", n.order, item::kEntranceOrderList, static_cast<int>(p.order)));
+			if (p.order == EntranceOrder::Lights && (!focus_.settings.lights || focus_.settings.lights->size() < 2)) item_note("光源が1つなので、一緒に動きます");
+		}
+		item_note(leaving ? "終わりの値" : "始まりの値");
+		track("明るさ", n.brightness, &p.brightness, 100, 0, 1000, "%.0f%%", nullptr, "100% で、明るさを変えない");
+		track("大きさ", n.scale, &p.scale, 100, 0, 1000, "%.0f%%", nullptr, "100% で、大きさを変えない");
+		track("回転", n.rotation, &p.rotation, 1, -3600, 3600, "%+.1f 度", "変えない", nullptr);
+		track("X", n.x, &p.x, 1, -8000, 8000, "%+.0f", "動かさない", "光源を、この分だけ横にずらした所から動かす(退場では、そこへ動かす)");
+		track("Y", n.y, &p.y, 1, -8000, 8000, "%+.0f", "動かさない", "光源を、この分だけ縦にずらした所から動かす(退場では、そこへ動かす)");
+		const FlareDef& def = doc_.flare();
+		for (int i = 0; i < kKnobs; i++) {
+			const auto k = static_cast<size_t>(i);
+			if (knob_used(def, i) || p.knobs[k] != 0) track(knob_label(def, i).c_str(), n.knob[k], &p.knobs[k], 100, -100, 100, "%+.0f", "変えない", "つまみを、この分だけ動かした所から始める(退場では、そこで終わる)");
+		}
+		if (!playing_) item_note("止めているときのプレビューは、登場が終わった姿です");
 	}
 	ImGui::PopID();
 	ImGui::Spacing();

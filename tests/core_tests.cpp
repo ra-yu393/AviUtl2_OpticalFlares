@@ -1298,7 +1298,151 @@ static void test_sound() {
 	reader.reads = 0;
 }
 
+// 登場と退場
+static void test_entrance() {
+	EntranceParams p;
+	const double frame = 1 / 30.0;
+	CHECK(entrance_pose(p, 0).light == 1 && entrance_pose(p, 0).flash == 0); // なし
+	for (EntranceKind kind : { EntranceKind::Fade, EntranceKind::Flash, EntranceKind::Flicker, EntranceKind::Bounce }) {
+		p.kind = kind;
+		float peak = 0, jump = 0, size = 0;
+		EntrancePose last = entrance_pose(p, 0);
+		CHECK(last.light <= 0.05f && last.motion <= 1e-5f);
+		for (int i = 0; i <= 1000; i++) {
+			const EntrancePose now = entrance_pose(p, i / 1000.0f);
+			CHECK(now.light >= 0 && now.light <= 1 && now.flash >= 0 && std::isfinite(now.size) && std::isfinite(now.motion));
+			peak = std::max(peak, now.light * (1 + now.flash));
+			size = std::max(size, now.size);
+			jump = std::max({ jump, std::fabs(now.motion - last.motion), kind == EntranceKind::Flicker ? 0 : std::fabs(now.light * (1 + now.flash) - last.light * (1 + last.flash)) });
+			last = now;
+		}
+		std::printf("  登場 %d: 明るさの最大 %.2f、大きさの最大 %.2f、1回の変化 %.3f\n", static_cast<int>(kind), peak, size, jump);
+		CHECK(last.light == 1 && last.flash == 0 && last.size == 1 && last.motion == 1); // 終わったら元のまま
+		CHECK_NEAR(entrance_pose(p, 0.9999f).motion, 1, 0.01);
+		CHECK(jump < 0.06f && (kind == EntranceKind::Flash ? peak > 3 : peak == 1) && (kind == EntranceKind::Bounce ? size > 1.2f && size < 1.6f : size == 1));
+	}
+	// ちらつき: どのシードでも、早いうちに1回はついて、そのあと消える
+	p.kind = EntranceKind::Flicker;
+	for (p.seed = 0; p.seed < 200; p.seed++) {
+		bool on = false, off = false;
+		for (int i = 0; i < 700; i++) {
+			const float v = entrance_pose(p, i / 1000.0f).light;
+			if (i < 334 && v > 0.5f) on = true;
+			if (on && v < 0.1f) off = true;
+		}
+		CHECK(on && off);
+	}
+	p.seed = 1;
+
+	// 加減速・強さ
+	p.kind = EntranceKind::Fade;
+	p.ease = 1; const float quick = entrance_pose(p, 0.3f).light;
+	p.ease = -1; const float slow = entrance_pose(p, 0.3f).light;
+	p.ease = 0;
+	CHECK(quick > 0.7f && slow < 0.05f);
+	for (EntranceKind kind : { EntranceKind::Flash, EntranceKind::Flicker, EntranceKind::Bounce }) {
+		p.kind = kind;
+		p.strength = 0;
+		float last = 0;
+		for (int i = 0; i <= 200; i++) { // 強さ 0 なら、行きすぎずにそのまま近づく
+			const EntrancePose now = entrance_pose(p, i / 200.0f);
+			CHECK(now.flash == 0 && now.size <= 1 && now.light >= last - 1e-5f);
+			last = now.light;
+		}
+		p.strength = 1;
+	}
+
+	// 時刻: 前後が重なるときは縮める
+	EntranceParams in, out;
+	in.kind = EntranceKind::Fade; in.length = 1;
+	out.kind = EntranceKind::Fade; out.length = 0.5f;
+	EntranceTime at = entrance_time(in, out, 0.25, 3, 0);
+	CHECK_NEAR(at.enter, 0.25, 1e-6); CHECK(at.leave == 1);
+	at = entrance_time(in, out, 2.75, 3, 0);
+	CHECK(at.enter == 1); CHECK_NEAR(at.leave, 0.5, 1e-6);
+	at = entrance_time(in, out, 0.4, 0.6, 0);
+	CHECK_NEAR(at.enter, 1, 1e-6); CHECK_NEAR(at.leave, 1, 1e-6);
+	CHECK(entrance_time(in, out, 9, 0, frame).leave == 1); // 長さが分からなければ退場しない
+	CHECK(entrance_time({}, {}, 0, 3, frame).enter == 1 && entrance_time({}, {}, 3, 3, frame).leave == 1);
+	in.length = 0;
+	CHECK(entrance_time(in, {}, 0, 3, frame).enter == 1);
+	in.length = out.length = 0.5f;
+	const EntranceTime head = entrance_time(in, out, 0, 2, frame), tail = entrance_time(in, out, 2 - frame, 2, frame);
+	CHECK(head.enter > 0); CHECK_NEAR(head.enter, tail.leave, 1e-5); // 最初と最後のフレームは同じだけ出る
+
+	// 順番: 光源に近いものから出て、近いものから消える
+	EntranceState s;
+	s.enter = in; s.leave = out;
+	s.enter.spread = s.leave.spread = 1;
+	s.at.enter = 0.4f;
+	const auto gain = [&](float d) { return entrance_gain(s, { d, 1 - d, 0 }); };
+	CHECK(gain(0).brightness == 1 && gain(0.5f).brightness < 0.5f && gain(1).brightness == 0 && gain(1).scale == 0.5f);
+	s.enter.order = EntranceOrder::Distant;
+	CHECK(gain(0).brightness == 0 && gain(1).brightness == 1);
+	s.enter.order = EntranceOrder::List;
+	CHECK(gain(0).brightness == 0 && gain(1).brightness == 1);
+	s.at.enter = 1;
+	s.at.leave = 0.6f;
+	CHECK(gain(0).brightness == 0 && gain(1).brightness == 1);
+	s.at.leave = 0;
+	CHECK(gain(0).brightness == 0 && gain(0.5f).brightness == 0 && gain(1).brightness == 0);
+	s.at.leave = 1;
+	CHECK(!s.active() && gain(0.3f).brightness == 1);
+
+	// 全体で1つの値
+	s.enter.rotation = 90; s.enter.x = -200; s.enter.knobs[2] = 1;
+	s.at.enter = 0;
+	EntranceShift shift = entrance_shift(s);
+	CHECK(shift.rotation == 90 && shift.x == -200 && shift.y == 0 && shift.knobs[2] == 1);
+	s.at.enter = 0.5f;
+	shift = entrance_shift(s);
+	CHECK_NEAR(shift.rotation, 45, 1e-3); CHECK_NEAR(shift.x, -100, 1e-3);
+
+	// 描くとき: 全体の明るさに従わない要素も消える。ゴーストは光源に近いものから出る
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	FlareDef d;
+	for (float position : { 2.0f, 0.0f, 1.0f }) {
+		d.elements.push_back(make_element(ElementType::Iris));
+		d.elements.back().position = position;
+		d.elements.back().follow_brightness = d.elements.back().follow_scale = position == 1;
+	}
+	FrameParams f;
+	f.light[0] = 400; f.light[1] = 300; f.center[0] = 960; f.center[1] = 540;
+	std::vector<Instance> all, some;
+	build_instances(d, f, color, 1920, 1080, {}, &all);
+	CHECK(all.size() == 3);
+	f.entrance.enter = in;
+	f.entrance.at.enter = 0;
+	build_instances(d, f, color, 1920, 1080, {}, &some);
+	CHECK(some.empty());
+	f.entrance.at.enter = 0.5f;
+	build_instances(d, f, color, 1920, 1080, {}, &some);
+	CHECK(some.size() == 3);
+	for (size_t i = 0; i < some.size(); i++) {
+		CHECK_NEAR(some[i].color[0][0], all[i].color[0][0] * 0.5f, 1e-4);
+		CHECK_NEAR(some[i].p[0], all[i].p[0] * 0.75f, 0.01);
+	}
+	f.entrance.enter.spread = 1;
+	f.entrance.at.enter = 0.3f;
+	build_instances(d, f, color, 1920, 1080, {}, &some);
+	CHECK(some.size() == 1 && std::fabs(some[0].pos[0] - 400) < 1);
+	f.entrance.enter.order = EntranceOrder::List;
+	build_instances(d, f, color, 1920, 1080, {}, &some);
+	CHECK(some.size() == 1 && std::fabs(some[0].pos[0] - 1520) < 1);
+	// 光源の番号順
+	d.elements = { d.elements[1] };
+	f.lights = std::vector<LightSource>(3);
+	for (int i = 0; i < 3; i++) (*f.lights)[static_cast<size_t>(i)].x = 100.0f + 300 * i, (*f.lights)[static_cast<size_t>(i)].y = 500;
+	f.entrance.enter.order = EntranceOrder::Lights;
+	build_instances(d, f, color, 1920, 1080, {}, &some);
+	CHECK(some.size() == 1 && std::fabs(some[0].pos[0] - 100) < 1);
+	f.entrance.enter.order = EntranceOrder::Near;
+	build_instances(d, f, color, 1920, 1080, {}, &some);
+	CHECK(some.size() == 3);
+}
+
 int main() {
+	test_entrance();
 	test_rhythm();
 	test_sound();
 	test_knobs();

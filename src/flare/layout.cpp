@@ -28,7 +28,7 @@ Vec3 rainbow(float x) {
 // 色収差は少しずつずらした8枚を重ねるので、ふちがそのずれより鋭いと縞に見える。これより鋭くしない
 constexpr float kChromaStep = 0.3f;
 
-// トリガーによる変化
+// トリガーと、登場・退場による変化
 struct Boost {
 	float brightness = 1, size = 1, stretch = 1, turn = 0; // turn はラジアン
 	Vec3 color{ 1, 1, 1 };
@@ -42,6 +42,7 @@ struct Builder {
 	float width, height;
 	std::vector<Instance>* out;
 	float margin_x, margin_y; // 画面の外に足して描く幅
+	float list = 0, light = 0; // 登場と退場の順番: 要素の一覧と光源の中での場所(0〜1)
 
 	Vec3 tint_linear{};
 
@@ -67,8 +68,18 @@ struct Builder {
 		return mul(color.srgb_to_work, { srgb_to_linear(srgb[0]), srgb_to_linear(srgb[1]), srgb_to_linear(srgb[2]) });
 	}
 
-	// 位置 (x, y) にある要素の、トリガーによる変化
+	// 位置 (x, y) にある要素の変化
 	Boost boost(const Element& e, float x, float y) const {
+		Boost b = triggered(e, x, y);
+		if (!f.entrance.active()) return b;
+		// 光源からの距離は、中心をはさんだ反対側までを 1 とする
+		const float reach = std::max(2 * std::hypot(f.center[0] - f.light[0], f.center[1] - f.light[1]), f.unit);
+		const EntranceGain gain = entrance_gain(f.entrance, { std::min(std::hypot(x - f.light[0], y - f.light[1]) / reach, 1.0f), list, light });
+		b.brightness *= gain.brightness;
+		b.size *= gain.scale;
+		return b;
+	}
+	Boost triggered(const Element& e, float x, float y) const {
 		Boost b;
 		const Trigger& t = e.trigger;
 		if (t.type == TriggerType::None) return b;
@@ -288,7 +299,7 @@ struct Builder {
 		if (e.align && (vx != 0 || vy != 0)) angle += axis;
 		const float ca = std::cos(angle), sa = std::sin(angle);
 		const float half = e.size * whole.size * unit * 0.5f;
-		if (!(half > 0)) return;
+		if (!(half > 0) || !(whole.brightness > 0)) return;
 		// 縦横比は面積が変わらないように縦と横に分ける
 		const float ax = std::sqrt(e.aspect * global.aspect * whole.stretch), ay = 1.0f / ax;
 		const auto& p = e.params;
@@ -589,25 +600,32 @@ void build_instances(const FlareDef& def, const FrameParams& frame, const ColorS
 	out->clear();
 	if (!(frame.brightness > 0) || !(frame.scale > 0) || !(frame.unit > 0)) return;
 	const bool solo = std::any_of(def.elements.begin(), def.elements.end(), [](const Element& e) { return e.visible && e.solo; });
-	const auto draw = [&](const FrameParams& f) {
+	const auto shown = [solo](const Element& e) { return e.visible && (!solo || e.solo) && e.brightness > 0; };
+	const auto count = std::count_if(def.elements.begin(), def.elements.end(), shown);
+	const auto draw = [&](const FrameParams& f, float light) {
 		Builder b{ f, def.global, media, color, static_cast<float>(width), static_cast<float>(height), out, margin_x, margin_y };
 		b.tint_linear = b.work(f.tint);
+		b.light = light;
+		int n = 0;
 		for (const Element& e : def.elements) {
-			if (!e.visible || (solo && !e.solo) || !(e.brightness > 0)) continue;
+			if (!shown(e)) continue;
+			b.list = count > 1 ? static_cast<float>(n++) / static_cast<float>(count - 1) : 0.0f;
 			b.element(e);
 		}
 	};
-	if (!frame.lights) { draw(frame); return; }
+	if (!frame.lights) { draw(frame, 0); return; }
 	FrameParams f = frame;
 	f.lights.reset();
-	for (const LightSource& l : *frame.lights) {
+	const size_t lights = frame.lights->size();
+	for (size_t i = 0; i < lights; i++) {
+		const LightSource& l = (*frame.lights)[i];
 		if (!(l.brightness > 0) || !(l.scale > 0) || !std::isfinite(l.x) || !std::isfinite(l.y)) continue;
 		f.light[0] = l.x;
 		f.light[1] = l.y;
 		f.brightness = frame.brightness * l.brightness;
 		f.scale = frame.scale * l.scale;
 		for (size_t k = 0; k < 3; k++) f.tint[k] = frame.tint[k] * l.tint[k];
-		draw(f);
+		draw(f, lights > 1 ? static_cast<float>(i) / static_cast<float>(lights - 1) : 0.0f);
 	}
 }
 

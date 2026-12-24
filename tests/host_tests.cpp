@@ -395,7 +395,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -504,6 +504,41 @@ int main(int argc, char** argv) {
 		sound->value = 0;
 		object.time = 0; object.frame = 0;
 		video.edit = nullptr;
+		data->value = normal_data;
+		CHECK(errors == 0);
+	}
+
+	// 登場と退場: 2秒のオブジェクト
+	{
+		scene.rate = 30; scene.scale = 1;
+		object.time_total = 2;
+		data->value = LR"({"schema":1,"elements":[{"type":"iris","size":0.2,"brightness":0.05,"position":2,"follow_brightness":false},{"type":"iris","size":0.2,"brightness":0.05}]})";
+		const auto shot = [&](double t, int x = 220, int y = 130) { object.time = t; object.frame = static_cast<int>(t * 30 + 0.5); CHECK(filters[0]->func_proc_video(&video)); return pixel(x, y); };
+		const int normal = shot(0), ghost = pixel(420, 230);
+		auto *enter = find_item<FILTER_ITEM_SELECT>(filters[0], L"登場::動き"), *leave = find_item<FILTER_ITEM_SELECT>(filters[0], L"退場::動き");
+		enter->value = leave->value = 1;
+		const int first = shot(0), half = shot(7 / 30.0), full = shot(1), going = shot(53 / 30.0), last = shot(59 / 30.0);
+		std::printf("  登場: 元 %d・%d、最初 %d、途中 %d、出たあと %d、消える途中 %d、最後 %d\n", normal, ghost, first, half, full, going, last);
+		CHECK(normal > 20 && ghost > 20 && first < 5 && half > 5 && half < normal - 3 && full == normal && going > 3 && going < normal - 3 && last < 5);
+		CHECK(shot(0, 420, 230) < 5);
+		// 順番にずらすと、反対側のゴーストはあとから出る
+		auto* spread = find_item<FILTER_ITEM_TRACK>(filters[0], L"登場::順番にずらす");
+		spread->value = 100;
+		CHECK(shot(5 / 30.0) > normal - 6 && pixel(420, 230) < 5);
+		spread->value = 0;
+		// 光源を左から動かす。アンカーは元の位置のまま
+		auto* from = find_item<FILTER_ITEM_TRACK>(filters[0], L"登場::始まりのX");
+		auto* bright = find_item<FILTER_ITEM_TRACK>(filters[0], L"登場::始まりの明るさ");
+		from->value = -100; bright->value = 100;
+		const int moved = shot(0, 122), left = pixel(220, 130);
+		std::printf("  始まりの位置: ずらした所 %d、元の所 %d、アンカー %.0f\n", moved, left, anchor_at[0]);
+		CHECK(moved > normal - 6 && left < 5 && anchor_at[0] == -100 && shot(1) == normal);
+		from->value = 0; bright->value = 0;
+		enter->value = 2; // フラッシュ
+		CHECK(shot(2 / 30.0) > normal + 15 && shot(1) == normal);
+		enter->value = leave->value = 0;
+		CHECK(shot(0) == normal);
+		object.time = 0; object.frame = 0; object.time_total = 0;
 		data->value = normal_data;
 		CHECK(errors == 0);
 	}
@@ -1130,6 +1165,26 @@ int main(int argc, char** argv) {
 	values.erase(L"リズム::動き");
 	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
 	pump(300);
+
+	// 窓から登場を選ぶと、オブジェクトの項目に書く。「登場を見る」で再生する
+	click(700, 607); // 「リズム」を閉じる
+	pump(300);
+	click(700, 663); // 「登場」の見出し
+	pump(300);
+	click(860, 691); // 「動き」
+	pump(300);
+	click(800, 593); // 下に収まらないので上に開く。2番目の「ふわっと」
+	pump(300);
+	CHECK(values[L"登場::動き"] == utf8(L"ふわっと"));
+	click(800, 780); // 「登場を見る」
+	std::printf("  登場を見る\n");
+	pump(200);
+	if (argc > 11) pump(std::atoi(argv[11]) * 1000);
+	click(800, 780);
+	values.erase(L"登場::動き");
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	CHECK(errors == 0);
 
 	// ほかのオブジェクトの絵を使う要素: 本体が描いたときの写しを、窓のプレビューでも使う
 	const std::string before_layer = values[L"フレア::データ"];
