@@ -160,6 +160,12 @@ struct FlareItems {
 	FILTER_ITEM_TRACK occlusion_strength{ item::kOcclusionStrength, 100.0, 0.0, 100.0, 0.1 };
 	FILTER_ITEM_TRACK occlusion_shrink{ item::kOcclusionShrink, 0.0, 0.0, 100.0, 0.1, L"変えない" };
 	FILTER_ITEM_CHECK occlusion_depth{ item::kOcclusionDepth, true };
+	FILTER_ITEM_SELECT occluder_count{ item::kOccluderCount, 0, item::kExtraCountList };
+	struct OccluderItems {
+		explicit OccluderItems(const item::OccluderNames& n) : kind(n.kind, 1, item::kOccluderList), layer(n.layer, 0.0, 0.0, 1000.0, 1.0, L"自動", 0.1), threshold(n.threshold, 50.0, 0.0, 100.0, 0.1), soft(n.soft, 20.0, 0.0, 100.0, 0.1) {}
+		FILTER_ITEM_SELECT kind;
+		FILTER_ITEM_TRACK layer, threshold, soft;
+	} occluder[item::kOccluderMax]{ OccluderItems(item::kOccluder[0]), OccluderItems(item::kOccluder[1]), OccluderItems(item::kOccluder[2]), OccluderItems(item::kOccluder[3]), OccluderItems(item::kOccluder[4]) };
 	FILTER_ITEM_BUTTON reset_occlusion{ L"遮蔽::初期値に戻す", on_reset<GroupOcclusion> };
 
 	FILTER_ITEM_GROUP group_flicker{ kGroups[GroupFlicker], false };
@@ -329,6 +335,16 @@ struct FlareItems {
 		{ item::kSoundLayer, item::kSound, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 1 },
 		{ item::kSoundFile, item::kSound, FILTER_ITEM_HIDE_RULE::OPERATOR::NOT_EQUAL, 2 },
 	};
+	// 2つめから後の隠すもの: 遮蔽を使っていないとき、数より後ろの番号、その種類に関係のない項目を隠す
+	FILTER_ITEM_HIDE_RULE hide_occluders{ item::kOccluderCount, item::kOcclusion, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 0 };
+	struct OccluderRules { FILTER_ITEM_HIDE_RULE rule[10]; } hide_occluder[item::kOccluderMax]{ occluder_rules(0), occluder_rules(1), occluder_rules(2), occluder_rules(3), occluder_rules(4) };
+	static OccluderRules occluder_rules(int i) {
+		using Rule = FILTER_ITEM_HIDE_RULE;
+		const item::OccluderNames& n = item::kOccluder[i];
+		const auto count = [i](LPCWSTR name) { return Rule{ name, item::kOccluderCount, Rule::OPERATOR::LESS, i + 1 }; };
+		return { { unused(n.kind, item::kOcclusion), unused(n.layer, item::kOcclusion), unused(n.threshold, item::kOcclusion), unused(n.soft, item::kOcclusion), count(n.kind), count(n.layer), count(n.threshold), count(n.soft),
+			{ n.threshold, n.kind, Rule::OPERATOR::LESS, 2 }, { n.soft, n.kind, Rule::OPERATOR::LESS, 2 } } };
+	}
 	// 登場と退場: 使っていないときと、その動きに関係のない項目を隠す
 	struct EntranceRules { FILTER_ITEM_HIDE_RULE rule[15]; } hide_enter{ entrance_rules(item::kEnter) }, hide_leave{ entrance_rules(item::kLeave) };
 	static EntranceRules entrance_rules(const item::EntranceNames& n) {
@@ -352,7 +368,7 @@ struct FlareItems {
 			{ count(item::kExtraX[i]), count(item::kExtraY[i]), count(item::kExtraZ[i]), count(item::kExtraBrightness[i]) } };
 	}
 
-	void* items[500] = { // 残りは nullptr
+	void* items[600] = { // 残りは nullptr
 		&group_basic, &light_x, &light_y, &center_x, &center_y, &brightness, &scale, &rotation, &evolution, &evolution_speed, &color, &color_mode, &output, &reset_basic,
 		&group_knob, &knob[0], &knob[1], &knob[2], &knob[3], &reset_knob,
 		&group_source, &source, &light_z, &facing_x, &facing_y, &extra_count,
@@ -361,7 +377,9 @@ struct FlareItems {
 		&threshold, &max_spots, &spacing, &spot_color, &spot_size,
 		&outline_position, &outline_count, &outline_range, &outline_by, &outline_threshold, &resolution, &only, &reset_source,
 		&group_edge, &edge_fade, &edge_weaken, &edge_width, &reset_edge,
-		&group_occlusion, &occlusion, &occlusion_layer, &occlusion_radius, &occlusion_threshold, &occlusion_soft, &occlusion_strength, &occlusion_shrink, &occlusion_depth, &reset_occlusion,
+		&group_occlusion, &occlusion, &occlusion_layer, &occlusion_radius, &occlusion_threshold, &occlusion_soft, &occlusion_strength, &occlusion_shrink, &occlusion_depth,
+		&occluder_count, &occluder[0].kind, &occluder[0].layer, &occluder[0].threshold, &occluder[0].soft, &occluder[1].kind, &occluder[1].layer, &occluder[1].threshold, &occluder[1].soft, &occluder[2].kind, &occluder[2].layer, &occluder[2].threshold, &occluder[2].soft, &occluder[3].kind, &occluder[3].layer, &occluder[3].threshold, &occluder[3].soft, &occluder[4].kind, &occluder[4].layer, &occluder[4].threshold, &occluder[4].soft,
+		&reset_occlusion,
 		&group_flicker, &flicker, &flicker_speed, &flicker_amount, &flicker_irregular, &flicker_size, &flicker_each, &flicker_seed, &twinkle, &twinkle_speed, &reset_flicker,
 		&group_rhythm, &rhythm, &rhythm_step, &rhythm_bpm, &rhythm_shift, &rhythm_tail, &rhythm_accent, &rhythm_chain, &rhythm_to.brightness, &rhythm_to.scale, &rhythm_to.knob[0], &rhythm_to.knob[1], &rhythm_to.knob[2], &rhythm_to.knob[3], &reset_rhythm,
 		&group_sound, &sound, &sound_layer, &sound_file, &sound_band, &sound_low, &sound_high, &sound_fit, &sound_release, &sound_shift, &sound_to.brightness, &sound_to.scale, &sound_to.knob[0], &sound_to.knob[1], &sound_to.knob[2], &sound_to.knob[3], &reset_sound,
@@ -376,7 +394,12 @@ struct FlareItems {
 		&hide_camera, &hide_gpu,
 		&hide_3, &hide_4, &hide_5, &hide_6, &hide_7, &hide_8, &hide_9, &hide_10, &hide_11, &hide_12, &hide_13, &hide_14, &hide_15, &hide_16, &hide_17, &hide_18, &hide_19, &hide_20,
 		&hide_layer, &hide_offset_x, &hide_offset_y, &hide_resolution, &hide_z, &hide_facing_x, &hide_facing_y,
-		&hide_occlusion[0], &hide_occlusion[1], &hide_occlusion[2], &hide_occlusion[3], &hide_occlusion[4], &hide_occlusion[5], &hide_occlusion[6], &hide_occlusion[7], &hide_occlusion[8],
+		&hide_occlusion[0], &hide_occlusion[1], &hide_occlusion[2], &hide_occlusion[3], &hide_occlusion[4], &hide_occlusion[5], &hide_occlusion[6], &hide_occlusion[7], &hide_occlusion[8], &hide_occluders,
+		&hide_occluder[0].rule[0], &hide_occluder[0].rule[1], &hide_occluder[0].rule[2], &hide_occluder[0].rule[3], &hide_occluder[0].rule[4], &hide_occluder[0].rule[5], &hide_occluder[0].rule[6], &hide_occluder[0].rule[7], &hide_occluder[0].rule[8], &hide_occluder[0].rule[9],
+		&hide_occluder[1].rule[0], &hide_occluder[1].rule[1], &hide_occluder[1].rule[2], &hide_occluder[1].rule[3], &hide_occluder[1].rule[4], &hide_occluder[1].rule[5], &hide_occluder[1].rule[6], &hide_occluder[1].rule[7], &hide_occluder[1].rule[8], &hide_occluder[1].rule[9],
+		&hide_occluder[2].rule[0], &hide_occluder[2].rule[1], &hide_occluder[2].rule[2], &hide_occluder[2].rule[3], &hide_occluder[2].rule[4], &hide_occluder[2].rule[5], &hide_occluder[2].rule[6], &hide_occluder[2].rule[7], &hide_occluder[2].rule[8], &hide_occluder[2].rule[9],
+		&hide_occluder[3].rule[0], &hide_occluder[3].rule[1], &hide_occluder[3].rule[2], &hide_occluder[3].rule[3], &hide_occluder[3].rule[4], &hide_occluder[3].rule[5], &hide_occluder[3].rule[6], &hide_occluder[3].rule[7], &hide_occluder[3].rule[8], &hide_occluder[3].rule[9],
+		&hide_occluder[4].rule[0], &hide_occluder[4].rule[1], &hide_occluder[4].rule[2], &hide_occluder[4].rule[3], &hide_occluder[4].rule[4], &hide_occluder[4].rule[5], &hide_occluder[4].rule[6], &hide_occluder[4].rule[7], &hide_occluder[4].rule[8], &hide_occluder[4].rule[9],
 		&hide_flicker[0], &hide_flicker[1], &hide_flicker[2], &hide_flicker[3], &hide_flicker[4], &hide_flicker[5],
 		&hide_rhythm[0], &hide_rhythm[1], &hide_rhythm[2], &hide_rhythm[3], &hide_rhythm[4], &hide_rhythm[5], &hide_rhythm[6], &hide_rhythm[7], &hide_rhythm[8], &hide_rhythm[9], &hide_rhythm[10], &hide_rhythm[11], &hide_rhythm[12],
 		&hide_sound[0], &hide_sound[1], &hide_sound[2], &hide_sound[3], &hide_sound[4], &hide_sound[5], &hide_sound[6], &hide_sound[7], &hide_sound[8], &hide_sound[9], &hide_sound[10], &hide_sound[11], &hide_sound[12], &hide_sound[13],
@@ -720,13 +743,13 @@ FlareSettings settings_from(const FlareItems& it, const Value& value) {
 	o.edge = { ratio(it.edge_fade), ratio(it.edge_weaken), ratio(it.edge_width) };
 	o.depth = { ratio(it.depth_size), ratio(it.depth_brightness), static_cast<float>(value(it.depth_reference)), ratio(it.facing), static_cast<float>(value(it.spread)) };
 	OcclusionOptions& q = s.occlusion;
-	q.kind = static_cast<OcclusionKind>(it.occlusion.value);
-	q.layer = static_cast<int>(value(it.occlusion_layer));
+	q.first = { static_cast<OcclusionKind>(it.occlusion.value), static_cast<int>(value(it.occlusion_layer)), ratio(it.occlusion_threshold), ratio(it.occlusion_soft) };
+	q.extra_count = it.occluder_count.value;
+	static_assert(std::tuple_size<decltype(q.extra)>::value == item::kOccluderMax);
+	for (size_t i = 0; i < q.extra.size(); i++) q.extra[i] = { static_cast<OcclusionKind>(it.occluder[i].kind.value), static_cast<int>(value(it.occluder[i].layer)), ratio(it.occluder[i].threshold), ratio(it.occluder[i].soft) };
 	q.radius = ratio(it.occlusion_radius);
 	q.strength = ratio(it.occlusion_strength);
 	q.shrink = ratio(it.occlusion_shrink);
-	q.threshold = ratio(it.occlusion_threshold);
-	q.soft = ratio(it.occlusion_soft);
 	q.depth = it.occlusion_depth.value;
 	s.flicker = { static_cast<FlickerKind>(it.flicker.value), static_cast<float>(value(it.flicker_speed)), ratio(it.flicker_amount), ratio(it.flicker_size), ratio(it.flicker_irregular), it.flicker_each.value, static_cast<uint32_t>(value(it.flicker_seed)) };
 	for (size_t i = 0; i < s.knobs.size(); i++) s.knobs[i] = static_cast<float>(value(it.knob[i]) / 100.0);

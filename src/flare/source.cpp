@@ -278,12 +278,16 @@ float edge_factor(float x, float y, float width, float height, const EdgeParams&
 //---------------------------------------------------------------------
 // 隠れ具合
 //---------------------------------------------------------------------
-float covered(const SampleGrid& g, const Transform2D& to_picture, float x, float y, float radius) {
-	if (g.w <= 0 || g.h <= 0 || !std::isfinite(x) || !std::isfinite(y)) return 0;
-	const auto at = [&](int cx, int cy) { return cx < 0 || cy < 0 || cx >= g.w || cy >= g.h ? 0.0f : std::clamp(g.value(cx, cy), 0.0f, 1.0f); };
-	const auto sample = [&](float px, float py) {
+float covered(const SampleGrid& grid, const Transform2D& to_picture, float x, float y, float radius) { return covered(std::vector<Cover>{ { &grid, to_picture, 1.0f } }, x, y, radius); }
+
+float covered(const std::vector<Cover>& covers, float x, float y, float radius) {
+	if (covers.empty() || !std::isfinite(x) || !std::isfinite(y)) return 0;
+	const auto hides = [](const Cover& c, float px, float py) {
+		const SampleGrid& g = *c.grid;
+		if (g.w <= 0 || g.h <= 0) return 0.0f;
+		const auto at = [&](int cx, int cy) { return std::clamp(g.value(cx, cy), 0.0f, 1.0f); };
 		float u, v;
-		if (!to_picture.apply(px, py, &u, &v) || u <= 0 || v <= 0 || u >= 1 || v >= 1) return 0.0f; // 絵の外は何も隠さない
+		if (!c.to_picture.apply(px, py, &u, &v) || u <= 0 || v <= 0 || u >= 1 || v >= 1) return 0.0f; // 絵の外は何も隠さない
 		// 絵の端では、いちばん外の升目の値をそのまま使う
 		u = std::clamp(u * static_cast<float>(g.w) - 0.5f, 0.0f, static_cast<float>(g.w - 1));
 		v = std::clamp(v * static_cast<float>(g.h) - 0.5f, 0.0f, static_cast<float>(g.h - 1));
@@ -291,6 +295,11 @@ float covered(const SampleGrid& g, const Transform2D& to_picture, float x, float
 		const float fx = u - static_cast<float>(cx), fy = v - static_cast<float>(cy);
 		const int nx = std::min(cx + 1, g.w - 1), ny = std::min(cy + 1, g.h - 1);
 		return (at(cx, cy) * (1 - fx) + at(nx, cy) * fx) * (1 - fy) + (at(cx, ny) * (1 - fx) + at(nx, ny) * fx) * fy;
+	};
+	const auto sample = [&](float px, float py) {
+		float through = 1; // 隠されずに届く割合
+		for (const Cover& c : covers) through *= 1 - hides(c, px, py) * std::clamp(c.alpha, 0.0f, 1.0f);
+		return 1 - through;
 	};
 	if (!(radius > 0)) return sample(x, y);
 	// 円の中にむらなく点を打つ(ひまわりの種の並び)

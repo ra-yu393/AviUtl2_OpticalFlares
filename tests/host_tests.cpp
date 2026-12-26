@@ -820,6 +820,71 @@ int main(int argc, char** argv) {
 	target.alpha = 1; target.x = 200; // ものが動くと、隠れる場所も動く
 	CHECK(light(0, 0) == middle && light(200, 0) == 0);
 	target.x = 0;
+	{
+		// 隠すものが2つ以上: レイヤー1(左へ 200)、レイヤー2(右へ 200)。どちらの絵も中央に 200x120 の四角
+		static OBJECT_IMAGE_PARAM second = target;
+		static std::vector<std::wstring> copies;
+		target.x = -200; second.x = 200;
+		const auto keep_object = video.get_image_object;
+		const auto keep_param = video.get_output_image_param;
+		const auto keep_copy = video.copy_image_resource;
+		video.get_image_object = [](int l, double) -> OBJECT_HANDLE { return l == 0 ? &target : l == 1 ? &second : nullptr; };
+		video.get_output_image_param = [](OBJECT_HANDLE o, double, OBJECT_IMAGE_PARAM* p, int size) {
+			OBJECT_IMAGE_PARAM own = {};
+			own.sx = own.sy = own.sz = own.alpha = 1;
+			std::memcpy(static_cast<void*>(p), o ? o : &own, static_cast<size_t>(size));
+			return true;
+		};
+		video.copy_image_resource = [](LPCWSTR, LPCWSTR src) { copies.push_back(src); return !wcscmp(src, L"layer:1+") || !wcscmp(src, L"layer:2+"); };
+		auto* count = find_item<FILTER_ITEM_SELECT>(filters[0], L"遮蔽::追加の数");
+		auto* kind2 = find_item<FILTER_ITEM_SELECT>(filters[0], L"遮蔽::隠し方2");
+		auto* layer2 = find_item<FILTER_ITEM_TRACK>(filters[0], L"遮蔽::レイヤー2");
+		copies.clear();
+		CHECK(light(200, 0) == 0 && light(-200, 0) == clear); // 1つなら、すぐ上のオブジェクトだけ
+		CHECK(copies.size() == 2 && copies[0] == L"layer:2+");
+		count->value = 1;
+		copies.clear();
+		CHECK(light(200, 0) == 0 && light(-200, 0) == 0 && light(0, 0) == middle); // 自動は、その上のオブジェクトも選ぶ
+		CHECK(copies.size() == 6);
+		layer2->value = 2; // 番号で選んだものは、自動では選ばない
+		CHECK(light(200, 0) == 0 && light(-200, 0) == 0);
+		layer2->value = 9; // 無いレイヤーは飛ばす
+		CHECK(light(200, 0) == 0 && light(-200, 0) == clear);
+		layer2->value = 0;
+		// 光源を付けたオブジェクトだけを飛ばして、その手前にあるものには隠れる
+		source->value = 1; layer->value = 1;
+		target.x = 200; second.x = 200;
+		count->value = 0;
+		run();
+		CHECK(pixel(560, 180) == 0);
+		source->value = 0; layer->value = 0;
+		target.x = -200;
+		// 隠し方を1つずつ変える: 2つめは下の絵の明るい所(中央)
+		count->value = 1;
+		kind2->value = 2;
+		CHECK(light(200, 0) == 0 && light(0, 0) == 0 && light(-200, 0) == clear);
+		kind2->value = 1;
+		// 数を増やしても、上のオブジェクトが足りなければ、あるものだけに隠れる
+		count->value = 5;
+		CHECK(light(200, 0) == 0 && light(-200, 0) == 0 && light(0, 0) == middle);
+		// 3D: 手前にあるかどうかを1つずつ調べる
+		source->value = 4;
+		target.sz = second.sz = 1;
+		target.x = second.x = 0;
+		target.z = 0; second.z = -700;
+		lz->value = -500;
+		CHECK(light(0, 0) == 0);
+		second.z = 700;
+		CHECK(light(0, 0) > 0);
+		lz->value = 0;
+		source->value = 0;
+		target.x = target.z = 0;
+		count->value = 0;
+		video.get_image_object = keep_object;
+		video.get_output_image_param = keep_param;
+		video.copy_image_resource = keep_copy;
+		CHECK(errors == 0);
+	}
 	// 明るい所・暗い所: 下の絵で決める
 	hide->value = 2;
 	copied.clear();
@@ -1229,7 +1294,14 @@ int main(int argc, char** argv) {
 	click(800, 626); // 2番目の「不透明な所」
 	pump(300);
 	CHECK(values[L"遮蔽::隠し方"] == utf8(L"不透明な所"));
+	click(860, 635); // 「追加の数」
+	pump(300);
+	click(800, 682); // 2番目の「1個」
+	pump(300);
+	CHECK(values[L"遮蔽::追加の数"] == utf8(L"1個"));
+	if (argc > 13) { std::printf("hold13\n"); std::fflush(stdout); pump(std::atoi(argv[13]) * 1000); }
 	values.erase(L"遮蔽::隠し方");
+	values.erase(L"遮蔽::追加の数");
 
 	// 窓からリズムを選ぶと、オブジェクトの項目に書く
 	click(700, 551); // 「遮蔽」を閉じる

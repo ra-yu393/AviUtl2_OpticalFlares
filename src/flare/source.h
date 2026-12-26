@@ -68,5 +68,12 @@ struct Transform2D {
 // 光源の円のうち、隠れている割合(0〜1)。grid の value は、升目ごとの隠す割合。
 // to_picture は、光源と同じ座標から、隠すものの絵の中の位置(左上が 0, 0、右下が 1, 1)への変換
 float covered(const SampleGrid& grid, const Transform2D& to_picture, float x, float y, float radius);
+// 隠すものがいくつもあるとき。円の中の点ごとに重ねるので、同じ所を隠すものを二重に数えない
+struct Cover {
+	const SampleGrid* grid = nullptr;
+	Transform2D to_picture;
+	float alpha = 1; // 隠すものの不透明度
+};
+float covered(const std::vector<Cover>& covers, float x, float y, float radius);
 
 } // namespace flare
