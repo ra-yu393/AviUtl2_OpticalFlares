@@ -301,18 +301,23 @@ bool read_focus_values(FocusValues* out) {
 		track(item::kSpread, &spread);
 		o.depth = { static_cast<float>(size / 100), static_cast<float>(dim / 100), static_cast<float>(reference), static_cast<float>(facing / 100), static_cast<float>(spread) };
 		OcclusionOptions& q = s.occlusion;
-		q.kind = static_cast<OcclusionKind>(select(item::kOcclusion, item::kOcclusionList, 0));
 		const auto ratio = [&](const wchar_t* name, float* v) {
 			double percent = *v * 100.0;
 			track(name, &percent);
 			*v = static_cast<float>(percent / 100);
 		};
-		double hide_layer = 0;
-		track(item::kOcclusionLayer, &hide_layer);
-		q.layer = static_cast<int>(hide_layer);
+		const auto occluder = [&](const item::OccluderNames& n, const FILTER_ITEM_SELECT::ITEM* list, OccluderOptions* to) {
+			to->kind = static_cast<OcclusionKind>(select(n.kind, list, static_cast<int>(to->kind)));
+			double number = 0;
+			track(n.layer, &number);
+			to->layer = static_cast<int>(number);
+			ratio(n.threshold, &to->threshold);
+			ratio(n.soft, &to->soft);
+		};
+		occluder({ item::kOcclusion, item::kOcclusionLayer, item::kOcclusionThreshold, item::kOcclusionSoft }, item::kOcclusionList, &q.first);
+		q.extra_count = select(item::kOccluderCount, item::kExtraCountList, 0);
+		for (size_t i = 0; i < q.extra.size(); i++) occluder(item::kOccluder[i], item::kOccluderList, &q.extra[i]);
 		ratio(item::kOcclusionRadius, &q.radius);
-		ratio(item::kOcclusionThreshold, &q.threshold);
-		ratio(item::kOcclusionSoft, &q.soft);
 		ratio(item::kOcclusionStrength, &q.strength);
 		ratio(item::kOcclusionShrink, &q.shrink);
 		FlickerParams& k = s.flicker;

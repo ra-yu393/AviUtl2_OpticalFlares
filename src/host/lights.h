@@ -2,6 +2,7 @@
 #include "host.h"
 #include "../gpu/grid_sampler.h"
 #include <wrl/client.h>
+#include <tuple>
 
 struct ID3D11DeviceContext;
 
@@ -28,8 +29,9 @@ private:
 	std::vector<Image> images_;
 };
 
-// 光源を探す絵と、隠すものの絵は大きさが違うことが多いので、作業用の画像を分ける
-struct LightSamplers { GridSampler source, occluder; };
+// 光源を探す絵と、隠すものの絵は大きさが違うことが多いので、作業用の画像を分ける。
+// 隠すものごとにも分けて、全部を GPU に頼んでから結果を待つ
+struct LightSamplers { GridSampler source, occluder[1 + std::tuple_size<decltype(OcclusionOptions::extra)>::value]; };
 
 // 絵(明るい部分・形の輪郭)から見つけた光源。モーションブラーでは、絵を調べなおさずに置き方だけを変える
 struct PictureLights {

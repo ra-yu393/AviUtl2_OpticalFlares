@@ -1365,31 +1365,57 @@ void Editor::occlusion_properties() {
 	using host::LightKind;
 	namespace item = host::item;
 	host::OcclusionOptions& q = focus_.settings.occlusion;
-	if (!plain_header("遮蔽(ものの後ろに隠す)", q.kind != OcclusionKind::None)) return;
+	if (!plain_header("遮蔽(ものの後ろに隠す)", q.used())) return;
 	ImGui::PushID("occlusion");
-	q.kind = static_cast<OcclusionKind>(item_select("隠し方", item::kOcclusion, item::kOcclusionList, static_cast<int>(q.kind)));
-	if (q.kind != OcclusionKind::None) {
-		item_layer("隠すもの", item::kOcclusionLayer, &q.layer, !focus_.is_object ? "自動(掛けている画像)" : q.kind == OcclusionKind::Alpha ? "自動(すぐ上のオブジェクト)" : "自動(下の絵の全体)");
+	bool image_left = !focus_.is_object, first_above = true; // 「自動」の説明を、選ばれる順番に合わせる
+	bool on_layer = false;                                   // レイヤーのオブジェクトに隠れることがあるか
+	const auto occluder = [&](host::OccluderOptions& o, const item::OccluderNames& n) {
+		const bool by_alpha = o.kind == OcclusionKind::Alpha;
+		const bool own = !focus_.is_object && (!by_alpha || image_left);
+		item_layer("隠すもの", n.layer, &o.layer, own ? "自動(掛けている画像)" : !by_alpha ? "自動(下の絵の全体)" : first_above ? "自動(すぐ上のオブジェクト)" : "自動(その上のオブジェクト)");
+		on_layer |= o.layer > 0 || (by_alpha && !own);
+		if (o.layer == 0 && by_alpha) (own ? image_left : first_above) = false;
+		if (by_alpha) return;
+		item_percent("しきい値", n.threshold, &o.threshold);
+		item_percent("なだらかさ", n.soft, &o.soft);
+	};
+	q.first.kind = static_cast<OcclusionKind>(item_select("隠し方", item::kOcclusion, item::kOcclusionList, static_cast<int>(q.first.kind)));
+	if (q.used()) {
+		occluder(q.first, { item::kOcclusion, item::kOcclusionLayer, item::kOcclusionThreshold, item::kOcclusionSoft });
+		q.extra_count = item_select("追加の数", item::kOccluderCount, item::kExtraCountList, q.extra_count);
+		tooltip("隠すものを増やす。重なっている所は二重に数えない");
+		for (int i = 0; i + 1 < q.count(); i++) {
+			host::OccluderOptions& o = q.extra[static_cast<size_t>(i)];
+			ImGui::PushID(i);
+			ImGui::Separator();
+			o.kind = static_cast<OcclusionKind>(item_select(("隠し方" + std::to_string(i + 2)).c_str(), item::kOccluder[i].kind, item::kOccluderList, static_cast<int>(o.kind)));
+			occluder(o, item::kOccluder[i]);
+			ImGui::PopID();
+		}
+		if (q.count() > 1) ImGui::Separator();
 		item_percent("光源の大きさ", item::kOcclusionRadius, &q.radius, 1, "点");
 		tooltip("大きいほど、ゆっくり隠れる。100% で画面の短い辺と同じ半径");
-		if (q.kind != OcclusionKind::Alpha) {
-			item_percent("しきい値", item::kOcclusionThreshold, &q.threshold);
-			item_percent("なだらかさ", item::kOcclusionSoft, &q.soft);
-		}
 		item_percent("弱め方", item::kOcclusionStrength, &q.strength);
 		tooltip("完全に隠れたときに、フレアの明るさを減らす割合");
 		item_percent("大きさも変える", item::kOcclusionShrink, &q.shrink, 1, "変えない");
 		const LightKind kind = focus_.settings.source.kind;
-		if (kind != LightKind::Point && (q.layer > 0 || (focus_.is_object && q.kind == OcclusionKind::Alpha))) {
+		if (kind != LightKind::Point && on_layer) {
 			item_check("手前のものだけに隠れる", item::kOcclusionDepth, &q.depth);
 			tooltip("切ると、光源より奥にあるオブジェクトにも隠れる");
 		}
 		// 隠れ具合は本体が描いたときに決まる
 		const std::vector<float>& hidden = focus_.snapshot.hidden;
+		const std::vector<bool>& there = focus_.snapshot.occluders;
+		const auto missing = std::count(there.begin(), there.end(), false);
 		if (!focus_.has_snapshot) item_note("本体の画面に描かれると、ここに反映されます");
-		else if (!focus_.snapshot.occluder) item_note("隠すものがこのフレームにありません");
+		else if (missing && missing == static_cast<ptrdiff_t>(there.size())) item_note("隠すものがこのフレームにありません");
 		else if (hidden.size() == 1) item_note(("いまの隠れ具合: " + std::to_string(std::lround(hidden[0] * 100)) + "%").c_str());
 		else if (!hidden.empty()) item_note(("隠れている光源: " + std::to_string(std::count_if(hidden.begin(), hidden.end(), [](float h) { return h > 0.5f; })) + " / " + std::to_string(hidden.size()) + "個").c_str());
+		if (focus_.has_snapshot && missing && missing < static_cast<ptrdiff_t>(there.size())) {
+			std::string which;
+			for (size_t i = 0; i < there.size(); i++) if (!there[i]) which += (which.empty() ? "" : "・") + std::to_string(i + 1);
+			item_note(("隠すもの " + which + " は、このフレームにありません").c_str());
+		}
 	}
 	ImGui::PopID();
 	ImGui::Spacing();
