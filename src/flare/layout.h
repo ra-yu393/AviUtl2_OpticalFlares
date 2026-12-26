@@ -44,13 +44,15 @@ struct Instance {
 	float pos[2], dir[2];      // 中心、向き(cos, sin)
 	float lmin[2], lmax[2];    // 四角形の範囲(要素の座標、ピクセル)
 	float type, chroma, media, screen;    // media は画像の番号(CPU で使う)。画像でなければ負で、-n なら1ピクセルを n x n か所で求める
+	                                      // screen は 0 なら足し算、正ならスクリーン(1 で全部、1/n なら n 個重ねて1つ分)
 	float arc, arc_feather, arc_rotation; // 円の範囲の半分(ラジアン、負なら全周)、ぼかし、向き
 	float spectrum;
 	float p[12];               // 形ごとの値
 	float q[4];                // 形ごとの値の続き
 	float color[4][4];         // 計算の色空間のリニア × 明るさ、位置
+	float motion[4];           // シャッターが開いている間の動き(要素の座標): 平行移動 xy(ピクセル)、回転(ラジアン)、大きさの伸び。すべて 0 なら止まっている
 };
-static_assert(sizeof(Instance) == 48 * sizeof(float), "shaders.h の VSIn と合わせる");
+static_assert(sizeof(Instance) == 52 * sizeof(float), "shaders.h の VSIn と合わせる");
 inline constexpr size_t kMaxInstances = 8192;
 
 // 描く形(Instance::type)
@@ -64,5 +66,16 @@ inline Family family_of(float type) {
 
 // 要素の一覧を四角形の一覧にする。画面にかからないものは省く。margin は画面の外に、上下左右へ足して描く幅
 void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out, float margin_x = 0, float margin_y = 0);
+
+// 画面(と、足した幅)にかかるか
+bool on_screen(const Instance& s, float width, float height, float margin_x, float margin_y);
+
+// 四角形と、それがどの光源・要素の何番目の部品か。同じ部品は、時刻が変わっても同じ番号になる
+struct Piece {
+	uint64_t id;
+	Instance shape;
+};
+// 画面の外のものも省かずに、番号を付けて作る(モーションブラー用)
+void build_pieces(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Piece>* out, float margin_x = 0, float margin_y = 0);
 
 } // namespace flare

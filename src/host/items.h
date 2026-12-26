@@ -128,6 +128,7 @@ inline FILTER_ITEM_SELECT::ITEM kRhythmStepList[] = { { L"4小節", 0 }, { L"2�
 inline FILTER_ITEM_SELECT::ITEM kSoundList[] = { { L"なし", 0 }, { L"タイムラインの音声", 1 }, { L"音声ファイル", 2 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kSoundBandList[] = { { L"全体", 0 }, { L"低い音(キック・ベース)", 1 }, { L"中くらいの音(声・楽器)", 2 }, { L"高い音(ハイハット)", 3 }, { nullptr, 0 } };
 // 値は EntranceKind・EntranceOrder と同じ
+inline constexpr const wchar_t* kShutter = L"モーションブラー::シャッター角度";
 inline FILTER_ITEM_SELECT::ITEM kEnterList[] = { { L"なし", 0 }, { L"ふわっと", 1 }, { L"フラッシュ", 2 }, { L"ちらついて点く", 3 }, { L"はずむ", 4 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kLeaveList[] = { { L"なし", 0 }, { L"ふわっと", 1 }, { L"フラッシュ", 2 }, { L"ちらついて消える", 3 }, { L"はずむ", 4 }, { nullptr, 0 } };
 inline FILTER_ITEM_SELECT::ITEM kEntranceOrderList[] = { { L"光源に近い順", 0 }, { L"光源から遠い順", 1 }, { L"要素の一覧の上から", 2 }, { L"光源の番号順", 3 }, { nullptr, 0 } };

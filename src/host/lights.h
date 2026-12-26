@@ -31,9 +31,21 @@ private:
 // 光源を探す絵と、隠すものの絵は大きさが違うことが多いので、作業用の画像を分ける
 struct LightSamplers { GridSampler source, occluder; };
 
+// 絵(明るい部分・形の輪郭)から見つけた光源。モーションブラーでは、絵を調べなおさずに置き方だけを変える
+struct PictureLights {
+	SampleGrid grid;
+	std::vector<LightSource> found; // 座標は絵の中の 0〜1
+	float width = 0, height = 0;    // 絵の大きさ
+	OBJECT_HANDLE target = nullptr; // レイヤーの絵なら、そのオブジェクト
+	Transform2D place;              // それ以外の絵の、描く画像の中への置き方
+};
+
 // 描画の中で光源を決める。image はフィルタ効果を掛ける画像(メディアオブジェクトなら nullptr)。
 // width x height は描く画像の大きさ。結果は中心からのずれ(ピクセル)
-LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, LightSamplers& samplers, const FlareSettings& settings, ID3D11Texture2D* image, const LayerImages& layers, const PinnedPlane& plane, int width, int height);
+// picture には、絵から見つけた光源が入る(lights_at で使う)
+LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, LightSamplers& samplers, const FlareSettings& settings, ID3D11Texture2D* image, const LayerImages& layers, const PinnedPlane& plane, int width, int height, PictureLights* picture);
+// 今から settings.shift 秒だけ離れた時刻の光源。now は今の時刻の結果で、隠れ具合とカメラはそのまま使う
+std::vector<LightSource> lights_at(FILTER_PROC_VIDEO* video, const FlareSettings& settings, const LightSnapshot& now, const PictureLights& picture, int width, int height);
 int64_t object_id(FILTER_PROC_VIDEO* video);
 // 編集ウィンドウのために覚えておく
 void remember_lights(FILTER_PROC_VIDEO* video, const LightSnapshot& snapshot);

@@ -176,7 +176,7 @@ FlareSettings reacted(FlareSettings s) {
 	}
 	if (s.sound.from != SoundFrom::None) add(s.sound.to, measure_sound(s).level, true);
 	// 登場と退場の明るさと大きさは、要素ごとに変える(make_frame)
-	const EntranceShift shift = entrance_shift({ s.enter, s.leave, entrance_time(s.enter, s.leave, s.time, s.time_total, s.frame_time) });
+	const EntranceShift shift = entrance_shift({ s.enter, s.leave, entrance_time(s.enter, s.leave, s.time + s.shift, s.time_total, s.frame_time) });
 	s.rotation += shift.rotation;
 	s.light_shift = { shift.x, shift.y };
 	for (size_t i = 0; i < s.knobs.size(); i++) s.knobs[i] = std::clamp(s.knobs[i] + shift.knobs[i], -1.0f, 1.0f);

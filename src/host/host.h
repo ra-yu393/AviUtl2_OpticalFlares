@@ -131,6 +131,8 @@ struct FlareSettings {
 	double time_total = 0;                     // オブジェクトの長さの秒。0 なら分からない
 	double scene_start = 0;                    // シーンの先頭から、オブジェクトの先頭までの秒
 	double frame_time = 1 / 60.0;              // 1フレームの秒
+	double shutter = 0;                        // シャッター角度(度)。0 ならモーションブラーなし
+	double shift = 0;                          // モーションブラーで、登場・退場と光源の動きだけを前後させる秒
 	FinishParams finish;
 	LightOptions source;
 	OcclusionOptions occlusion;

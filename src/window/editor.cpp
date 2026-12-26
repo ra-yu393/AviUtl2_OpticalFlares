@@ -1186,6 +1186,7 @@ void Editor::global_properties() {
 		sound_properties();
 		entrance_properties(false);
 		entrance_properties(true);
+		motion_properties();
 	}
 	const Global base;
 	const RowLinks links{ &def.global.links, &def, "" };
@@ -1602,6 +1603,25 @@ void Editor::entrance_properties(bool leaving) {
 		}
 		if (!playing_) item_note("止めているときのプレビューは、登場が終わった姿です");
 	}
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+void Editor::motion_properties() {
+	double& angle = focus_.settings.shutter;
+	if (!plain_header("モーションブラー", angle > 0)) return;
+	ImGui::PushID("motion");
+	item_track("シャッター角度", host::item::kShutter, &angle, 0, kMaxShutterAngle, "%.0f 度", "ぼかさない");
+	tooltip("シャッターを開けておく長さ。180 度で1フレームの半分、360 度で1フレームの間ずっと");
+	const auto choose = [&](const char* label, double value) {
+		if (ImGui::Button(label) && host::write_focus_track(host::item::kShutter, value)) angle = value;
+		ImGui::SameLine();
+	};
+	choose("なし", 0);
+	choose("映画 (180 度)", 180);
+	choose("長め (360 度)", 360);
+	ImGui::NewLine();
+	item_note(angle > 0 ? "本体の画面で、速く動いた光がぼけます。このプレビューは、ぼかさずに出します" : "速く動く光を、動いた向きにぼかします");
 	ImGui::PopID();
 	ImGui::Spacing();
 }
