@@ -15,7 +15,7 @@ public:
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
-	static constexpr UINT kSrv = 3;
+	static constexpr UINT kSrv = 8;
 	ID3D11DeviceContext* ctx_;
 	// IA
 	ComPtr<ID3D11InputLayout> input_layout_;

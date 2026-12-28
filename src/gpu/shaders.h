@@ -813,11 +813,12 @@ cbuffer PostCB : register(b0) {
 	                 // ブルームの色収差: -, 中心 xy, 重ねる数の上限
 	float4 to0, to1, to2;        // 入力のリニア → 計算
 	float4 from0, from1, from2;  // 計算 → 入力のリニア
-	float4 luma;
+	float4 luma;     // w: 光の筋と照り返しを足すか
 };
 Texture2D<float4> tex0 : register(t0);
 Texture2D<float4> tex1 : register(t1);
 Texture2D<float4> tex2 : register(t2);
+Texture2D<float4> tex3 : register(t3);   // 光の筋と照り返し(書く画像と同じ大きさ)
 SamplerState lin_border : register(s0);   // 線形補間、外は 0
 
 float3 srgb_to_linear(float3 c) {
@@ -939,6 +940,7 @@ float3 final_light(int2 id) {
 // 光(計算のリニア)と元画像(乗算済みの値)から、書き出す値を作る
 float4 composite(int2 id) {
 	float3 light = final_light(id);
+	if (luma.w > 0.0) light += tex3.Load(int3(id, 0)).rgb;
 
 	float4 b = float4(0.0, 0.0, 0.0, 0.0);
 	float3 e;
@@ -1051,6 +1053,169 @@ void cs_grid(uint3 id : SV_DispatchThreadID) {
 	// 明るい所ほど重くした平均。升目より小さい光も、暗くならずに残る
 	float value = opt.x >= 1 ? alpha / (n.x * n.y) : sum2 / max(sum, 1e-6);
 	grid[cell] = float4(color / max(sum, 1e-6), value);
+}
+)HLSL";
+
+// 光の筋と照り返し(gpu/scene_light.cpp)
+inline constexpr char kSceneHlsl[] = R"HLSL(
+cbuffer SceneCB : register(b0) {
+	int4 size;       // 描く画像(筋のときは粗い絵)の幅・高さ / 絵の幅・高さ
+	int4 opt;        // 筋の種類(ShaftKind), 絵を不透明とみなすか, 筋の数, 光源の数
+	float4 curve;    // 絵の値のガンマ(0 なら sRGB の曲線), 粗い絵の1画素の大きさ, 絵の不透明度
+	float4 to0, to1, to2;       // 入力のリニア → 計算
+	float4 uv0, uv1, uv2;       // 描く画像の位置 → 絵の中の位置(0〜1)
+	float4 sweep;    // cs_mask: しきい値の下と上 / cs_sweep: 光源の位置, 1か所ごとに近づく比と重みの比
+	float4 turn;     // cs_sweep: 1か所ごとに回る角度
+	float4 shaft;    // 強さ, 1/届く範囲, 影のべき, 1/粗い絵の1画素の大きさ
+	float4 surface;  // 全体の強さ, 1/届く範囲, 凹凸, 凹凸を見る間隔
+	float4 rim;      // 輪郭の強さ, 太さ, 絵の不透明度, 不透明とみなすか
+	float4 light_at[16];        // 位置 xy, 影を作るか(0 なら作らない)
+	float4 light_color[16];
+};
+Texture2D<float4> tex0 : register(t0);
+Texture2D<float4> rays[4] : register(t2);
+RWTexture2D<float4> out0 : register(u0);
+SamplerState lin_border : register(s0);   // 線形補間、外は 0
+
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+float3 to_linear(float3 c) {
+	c = max(c, 0.0);
+	float3 lo = c / 12.92;
+	float3 hi = pow((c + 0.055) / 1.055, 2.4);
+	c = curve.x > 0.0 ? pow(c, max(curve.x, 0.01)) : (c <= 0.04045 ? lo : hi);
+	return float3(dot(to0.xyz, c), dot(to1.xyz, c), dot(to2.xyz, c));
+}
+// 描く画像の位置 p の、絵の中の位置。カメラより後ろなら、絵の外にする
+float2 in_picture(float2 p) {
+	float3 v = float3(p, 1.0);
+	float w = dot(uv2.xyz, v);
+	return w > 1e-6 ? float2(dot(uv0.xyz, v), dot(uv1.xyz, v)) / w : float2(-1.0, -1.0);
+}
+
+// 筋の元になる値を、粗い絵にする。影を作る種類では隠す割合、伸ばす種類では光
+[numthreads(8, 8, 1)]
+void cs_mask(uint3 id : SV_DispatchThreadID) {
+	if ((int)id.x >= size.x || (int)id.y >= size.y) return;
+	float3 sum = float3(0.0, 0.0, 0.0);
+	[loop] for (int j = 0; j < 16; j++) {
+		float2 o = (float2(float(j % 4), float(j / 4)) + 0.5) * 0.25;
+		float2 uv = in_picture((float2(id.xy) + o) * curve.y);
+		float4 c = tex0.SampleLevel(lin_border, uv, 0.0);
+		bool inside = uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0;
+		float a = opt.y != 0 ? (inside ? 1.0 : 0.0) : saturate(c.a);
+		if (opt.x == 1 || opt.x == 4) {
+			sum += a;
+		} else {
+			float3 s = a > 0.0 ? max(c.rgb, 0.0) / (opt.y != 0 ? 1.0 : a) : float3(0.0, 0.0, 0.0);
+			float k = smoothstep(sweep.x, sweep.y, dot(s, LUMA));
+			sum += opt.x == 2 ? float3(a, a, a) * (1.0 - k) : to_linear(c.rgb) * k;
+		}
+	}
+	out0[id.xy] = float4(min(sum * curve.z / 16.0, 64.0), 1.0);
+}
+
+// 光源 L へ同じ比で近づきながら(または、まわりを回りながら)8か所を重ねる
+[numthreads(8, 8, 1)]
+void cs_sweep(uint3 id : SV_DispatchThreadID) {
+	if ((int)id.x >= size.x || (int)id.y >= size.y) return;
+	float2 d = float2(id.xy) + 0.5 - sweep.xy;
+	float2 inv = 1.0 / float2(size.xy);
+	float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+	float s = 1.0, w = 1.0, total = 0.0;
+	[loop] for (int j = 0; j < 8; j++) {
+		float a = (float(j) - 3.5) * turn.x;
+		float2 e = float2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a)) * s;
+		sum += tex0.SampleLevel(lin_border, (sweep.xy + e) * inv, 0.0) * w;
+		total += w;
+		s *= sweep.z;
+		w *= sweep.w;
+	}
+	out0[id.xy] = sum / total;
+}
+
+// 光源からの距離 x(1 で届く範囲の端)での明るさ
+float falloff(float x, float core) {
+	float w = saturate(1.0 - x * x);
+	return w * w / (1.0 + core * x * x);
+}
+// 粗い絵を、3次Bスプラインで拡大する
+float4 smooth_ray(Texture2D<float4> t, float2 p, float2 inv) {
+	float2 b = floor(p - 0.5) + 0.5;
+	float2 f = p - b;
+	float2 f2 = f * f, f3 = f2 * f;
+	float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+	float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+	float2 w3 = f3 / 6.0;
+	float2 g0 = w0 + w1, g1 = 1.0 - g0;
+	float2 h0 = b - 1.0 + w1 / g0, h1 = b + 1.0 + w3 / g1;
+	// 端の外は 0 なので、いちばん外の画素で止める
+	float2 low = float2(0.5, 0.5), high = 1.0 / inv - 0.5;
+	h0 = clamp(h0, low, high);
+	h1 = clamp(h1, low, high);
+	return (t.SampleLevel(lin_border, h0 * inv, 0.0) * g0.x + t.SampleLevel(lin_border, float2(h1.x, h0.y) * inv, 0.0) * g1.x) * g0.y
+		+ (t.SampleLevel(lin_border, float2(h0.x, h1.y) * inv, 0.0) * g0.x + t.SampleLevel(lin_border, h1 * inv, 0.0) * g1.x) * g1.y;
+}
+float3 shaft_light(float4 ray, int i, float2 p) {
+	// 絵の外が分からない種類(明るい所・暗い所)では、画面の中を通った分だけで決める
+	float3 m = opt.x == 2 || opt.x == 3 ? ray.rgb / max(ray.a, 0.05) : ray.rgb;
+	float f = shaft.x * falloff(length(p - light_at[i].xy) * shaft.y, 6.0);
+	if (opt.x <= 2) m = pow(saturate(1.0 - m * light_at[i].z), shaft.z) * 0.35;
+	else m *= opt.x == 3 ? 3.0 : 1.6;
+	return light_color[i].rgb * m * f;
+}
+
+// 絵の不透明度。whole なら、絵の端を輪郭とみなさない
+float alpha_at(float2 p, bool whole) {
+	float2 uv = in_picture(p);
+	if (whole) uv = clamp(uv, 0.5 / float2(size.zw), 1.0 - 0.5 / float2(size.zw));
+	return saturate(tex0.SampleLevel(lin_border, uv, 0.0).a);
+}
+float height_at(float2 p) { return dot(max(tex0.SampleLevel(lin_border, in_picture(p), 0.0).rgb, 0.0), LUMA); }
+
+[numthreads(8, 8, 1)]
+void cs_light(uint3 id : SV_DispatchThreadID) {
+	if ((int)id.x >= size.x || (int)id.y >= size.y) return;
+	float2 p = float2(id.xy) + 0.5;
+	float3 c = float3(0.0, 0.0, 0.0);
+	float2 q = p * shaft.w, inv = shaft.w > 0.0 ? 1.0 / ceil(float2(size.xy) * shaft.w) : float2(1.0, 1.0);
+	if (opt.z > 0) c += shaft_light(smooth_ray(rays[0], q, inv), 0, p);
+	if (opt.z > 1) c += shaft_light(smooth_ray(rays[1], q, inv), 1, p);
+	if (opt.z > 2) c += shaft_light(smooth_ray(rays[2], q, inv), 2, p);
+	if (opt.z > 3) c += shaft_light(smooth_ray(rays[3], q, inv), 3, p);
+
+	if (surface.x > 0.0 || rim.x > 0.0) {
+		float4 t = tex0.SampleLevel(lin_border, in_picture(p), 0.0);
+		float here = rim.w > 0.0 ? 1.0 : saturate(t.a);
+		if (here > 0.0) {
+			float3 albedo = to_linear(t.rgb);
+			// 四隅まで不透明な絵(動画など)では、絵の端に輪郭の光を出さない
+			int2 last = size.zw - 1;
+			bool whole = min(min(tex0.Load(int3(0, 0, 0)).a, tex0.Load(int3(last.x, 0, 0)).a), min(tex0.Load(int3(0, last.y, 0)).a, tex0.Load(int3(last, 0)).a)) > 0.99;
+			bool edges = rim.x > 0.0 && rim.w <= 0.0;
+			[loop] for (int i = 0; i < opt.w; i++) {
+				float2 to = light_at[i].xy - p;
+				float r = length(to);
+				float f = falloff(r * surface.y, 4.0) * rim.z;
+				if (f <= 0.0) continue;
+				float2 dir = to / max(r, 1.0);     // 光源の真下では、向きが無い
+				float3 lit = albedo * surface.x;
+				if (surface.x > 0.0 && surface.z > 0.0) {
+					float slope = height_at(p - dir * surface.w) - height_at(p + dir * surface.w);
+					slope = clamp(slope, -0.2, 0.2);   // 形の境目が、縁取りのように光らないようにする
+					lit *= clamp(1.0 + slope * surface.z * 6.0, 0.0, 4.0);
+				}
+				if (edges) {
+					float open = 0.0;
+					[loop] for (int j = 1; j <= 6; j++) open += 1.0 - alpha_at(p + dir * (rim.y * float(j) / 6.0), whole);
+					open /= 6.0;
+					lit += here * open * open * rim.x * 1.5;
+				}
+				c += light_color[i].rgb * lit * f;
+			}
+		}
+	}
+	out0[id.xy] = float4(min(c, 60000.0), 0.0);
 }
 )HLSL";
 

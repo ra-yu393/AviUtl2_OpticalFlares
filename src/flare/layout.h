@@ -67,6 +67,10 @@ inline Family family_of(float type) {
 // 要素の一覧を四角形の一覧にする。画面にかからないものは省く。margin は画面の外に、上下左右へ足して描く幅
 void build_instances(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media, std::vector<Instance>* out, float margin_x = 0, float margin_y = 0);
 
+// フレアの光の色(計算の色空間のリニア、いちばん大きい成分が、色の設定の明るさになる)。
+// 光源のそばにある要素の色を、明るさと広さで重みを付けて平均する。何も無ければ、色の設定そのもの
+Vec3 light_hue(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media);
+
 // 画面(と、足した幅)にかかるか
 bool on_screen(const Instance& s, float width, float height, float margin_x, float margin_y);
 

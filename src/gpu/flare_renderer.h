@@ -10,6 +10,7 @@
 #include "../flare/layout.h"
 #include "../flare/model.h"
 #include "media.h"
+#include "scene_light.h"
 
 namespace flare {
 
@@ -70,8 +71,9 @@ public:
 	bool ready() const { return ready_; }
 
 	// dst に描く。media は画像・動画の読み込み元(無ければ nullptr)。path には合成の方式("CS/UAV" など)が入る。
-	// shutter があれば、その間の動きをぼかす(def と frame は、ちょうど今の時刻のもの)
-	bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path, const Shutter* shutter = nullptr);
+	// shutter があれば、その間の動きをぼかす(def と frame は、ちょうど今の時刻のもの)。
+	// scene があれば、光の筋と、下の絵の照り返しを足す
+	bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path, const Shutter* shutter = nullptr, const SceneParams* scene = nullptr);
 
 	GpuTimer& timer() { return timer_; }
 	size_t instance_count() const { return instances_.size(); }
@@ -124,12 +126,12 @@ private:
 	bool plan_bloom();
 	bool draw_elements(ID3D11DeviceContext* ctx, const ColorSetup& color);
 	bool run_bloom(ID3D11DeviceContext* ctx, const FinishParams& finish, float chroma);
-	bool composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const Global& global, const ColorSetup& color, bool bloom, const wchar_t** path);
+	bool composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const Global& global, const ColorSetup& color, bool bloom, ID3D11ShaderResourceView* scene, const wchar_t** path);
 	// レンズ全体の色収差を重ねる数の上限
 	static float chroma_steps(Quality quality) { return quality == Quality::Light ? 8.0f : 48.0f; }
 	bool ensure_source_copy(const D3D11_TEXTURE2D_DESC& desc);
 	void set_output(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, int w, int h);
-	void dispatch(ID3D11DeviceContext* ctx, ID3D11ComputeShader* cs, ID3D11UnorderedAccessView* uav, ID3D11ShaderResourceView* const (&srvs)[3], int w, int h);
+	void dispatch(ID3D11DeviceContext* ctx, ID3D11ComputeShader* cs, ID3D11UnorderedAccessView* uav, ID3D11ShaderResourceView* const (&srvs)[4], int w, int h);
 	static bool upload(ID3D11DeviceContext* ctx, ID3D11Buffer* buffer, const void* data, size_t size);
 
 	ComPtr<ID3D11Device> device_;
@@ -155,6 +157,7 @@ private:
 	std::vector<Instance> instances_;
 	float blur_length_ = 0;
 	MediaTextures media_;
+	SceneLight scene_;
 	GpuTimer timer_;
 };
 

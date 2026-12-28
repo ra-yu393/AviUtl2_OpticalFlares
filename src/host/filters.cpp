@@ -75,8 +75,8 @@ const std::wstring& default_data() {
 	return s;
 }
 
-constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"モーションブラー", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
-enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupRhythm, GroupSound, GroupEnter, GroupLeave, GroupMotion, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
+constexpr const wchar_t* kGroups[] = { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"モーションブラー", L"光の筋", L"照り返し", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" };
+enum { GroupBasic, GroupKnob, GroupSource, GroupEdge, GroupOcclusion, GroupFlicker, GroupRhythm, GroupSound, GroupEnter, GroupLeave, GroupMotion, GroupShaft, GroupSurface, GroupCamera, GroupFinish, GroupSpace, GroupFlare, GroupDiag };
 
 template <int Group>
 void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
@@ -238,6 +238,28 @@ struct FlareItems {
 	FILTER_ITEM_TRACK shutter{ item::kShutter, 0.0, 0.0, kMaxShutterAngle, 0.1, L"ぼかさない", 0.5 };
 	FILTER_ITEM_BUTTON reset_motion{ L"モーションブラー::初期値に戻す", on_reset<GroupMotion> };
 
+	FILTER_ITEM_GROUP group_shaft{ kGroups[GroupShaft], false };
+	FILTER_ITEM_SELECT shafts{ item::kShafts, 0, item::kShaftsList };
+	FILTER_ITEM_TRACK shaft_layer{ item::kShaftLayer, 0.0, 0.0, 1000.0, 1.0, L"自動", 0.1 };
+	FILTER_ITEM_TRACK shaft_strength{ item::kShaftStrength, 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 };
+	FILTER_ITEM_TRACK shaft_length{ item::kShaftLength, 100.0, 5.0, 400.0, 0.1, nullptr, 0.5 };
+	FILTER_ITEM_TRACK shaft_reach{ item::kShaftReach, 100.0, 1.0, 1000.0, 0.1, nullptr, 0.3 };
+	FILTER_ITEM_TRACK shaft_soft{ item::kShaftSoft, 10.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK shaft_contrast{ item::kShaftContrast, 50.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK shaft_threshold{ item::kShaftThreshold, 50.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK shaft_feather{ item::kShaftFeather, 20.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_BUTTON reset_shaft{ L"光の筋::初期値に戻す", on_reset<GroupShaft> };
+
+	FILTER_ITEM_GROUP group_surface{ kGroups[GroupSurface], false };
+	FILTER_ITEM_SELECT surface{ item::kSurface, 0, item::kSurfaceList };
+	FILTER_ITEM_TRACK surface_layer{ item::kSurfaceLayer, 0.0, 0.0, 1000.0, 1.0, L"自動", 0.1 };
+	FILTER_ITEM_TRACK surface_strength{ item::kSurfaceStrength, 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 };
+	FILTER_ITEM_TRACK surface_reach{ item::kSurfaceReach, 80.0, 1.0, 1000.0, 0.1, nullptr, 0.3 };
+	FILTER_ITEM_TRACK surface_relief{ item::kSurfaceRelief, 30.0, 0.0, 100.0, 0.1 };
+	FILTER_ITEM_TRACK surface_rim{ item::kSurfaceRim, 100.0, 0.0, 1000.0, 0.1, nullptr, 0.3 };
+	FILTER_ITEM_TRACK surface_rim_width{ item::kSurfaceRimWidth, 1.0, 0.0, 20.0, 0.01, nullptr, 0.2 };
+	FILTER_ITEM_BUTTON reset_surface{ L"照り返し::初期値に戻す", on_reset<GroupSurface> };
+
 	FILTER_ITEM_GROUP group_camera{ kGroups[GroupCamera], false };
 	FILTER_ITEM_TRACK depth_size{ item::kDepthSize, 50.0, 0.0, 100.0, 0.1, L"変えない" };
 	FILTER_ITEM_TRACK depth_brightness{ item::kDepthBrightness, 50.0, 0.0, 100.0, 0.1, L"変えない" };
@@ -345,6 +367,32 @@ struct FlareItems {
 		return { { unused(n.kind, item::kOcclusion), unused(n.layer, item::kOcclusion), unused(n.threshold, item::kOcclusion), unused(n.soft, item::kOcclusion), count(n.kind), count(n.layer), count(n.threshold), count(n.soft),
 			{ n.threshold, n.kind, Rule::OPERATOR::LESS, 2 }, { n.soft, n.kind, Rule::OPERATOR::LESS, 2 } } };
 	}
+	// 光の筋と照り返し: 使っていないときと、その種類に関係のない項目を隠す
+	FILTER_ITEM_HIDE_RULE hide_shaft[14]{
+		unused(item::kShaftLayer, item::kShafts),
+		unused(item::kShaftStrength, item::kShafts),
+		unused(item::kShaftLength, item::kShafts),
+		unused(item::kShaftReach, item::kShafts),
+		unused(item::kShaftSoft, item::kShafts),
+		unused(item::kShaftContrast, item::kShafts),
+		unused(item::kShaftThreshold, item::kShafts),
+		unused(item::kShaftFeather, item::kShafts),
+		{ item::kShaftContrast, item::kShafts, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 3 },
+		{ item::kShaftContrast, item::kShafts, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 4 },
+		{ item::kShaftThreshold, item::kShafts, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 1 },
+		{ item::kShaftThreshold, item::kShafts, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 4 },
+		{ item::kShaftFeather, item::kShafts, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 1 },
+		{ item::kShaftFeather, item::kShafts, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 4 },
+	};
+	FILTER_ITEM_HIDE_RULE hide_surface[7]{
+		unused(item::kSurfaceLayer, item::kSurface),
+		unused(item::kSurfaceStrength, item::kSurface),
+		unused(item::kSurfaceReach, item::kSurface),
+		unused(item::kSurfaceRelief, item::kSurface),
+		unused(item::kSurfaceRim, item::kSurface),
+		unused(item::kSurfaceRimWidth, item::kSurface),
+		{ item::kSurfaceRelief, item::kSurface, FILTER_ITEM_HIDE_RULE::OPERATOR::EQUAL, 2 },
+	};
 	// 登場と退場: 使っていないときと、その動きに関係のない項目を隠す
 	struct EntranceRules { FILTER_ITEM_HIDE_RULE rule[15]; } hide_enter{ entrance_rules(item::kEnter) }, hide_leave{ entrance_rules(item::kLeave) };
 	static EntranceRules entrance_rules(const item::EntranceNames& n) {
@@ -386,6 +434,8 @@ struct FlareItems {
 		&group_enter, &enter.kind, &enter.length, &enter.strength, &enter.ease, &enter.spread, &enter.order, &enter.brightness, &enter.scale, &enter.rotation, &enter.x, &enter.y, &enter.knob[0], &enter.knob[1], &enter.knob[2], &enter.knob[3], &enter.seed, &reset_enter,
 		&group_leave, &leave.kind, &leave.length, &leave.strength, &leave.ease, &leave.spread, &leave.order, &leave.brightness, &leave.scale, &leave.rotation, &leave.x, &leave.y, &leave.knob[0], &leave.knob[1], &leave.knob[2], &leave.knob[3], &leave.seed, &reset_leave,
 		&group_motion, &shutter, &reset_motion,
+		&group_shaft, &shafts, &shaft_layer, &shaft_strength, &shaft_length, &shaft_reach, &shaft_soft, &shaft_contrast, &shaft_threshold, &shaft_feather, &reset_shaft,
+		&group_surface, &surface, &surface_layer, &surface_strength, &surface_reach, &surface_relief, &surface_rim, &surface_rim_width, &reset_surface,
 		&group_camera, &depth_size, &depth_brightness, &depth_reference, &facing, &spread, &pinned, &reset_camera,
 		&group_finish, &tonemap, &bloom, &bloom_radius, &dither, &quality, &reset_finish,
 		&group_space, &input_space, &work_space, &reset_space,
@@ -395,6 +445,7 @@ struct FlareItems {
 		&hide_3, &hide_4, &hide_5, &hide_6, &hide_7, &hide_8, &hide_9, &hide_10, &hide_11, &hide_12, &hide_13, &hide_14, &hide_15, &hide_16, &hide_17, &hide_18, &hide_19, &hide_20,
 		&hide_layer, &hide_offset_x, &hide_offset_y, &hide_resolution, &hide_z, &hide_facing_x, &hide_facing_y,
 		&hide_occlusion[0], &hide_occlusion[1], &hide_occlusion[2], &hide_occlusion[3], &hide_occlusion[4], &hide_occlusion[5], &hide_occlusion[6], &hide_occlusion[7], &hide_occlusion[8], &hide_occluders,
+		&hide_shaft[0], &hide_shaft[1], &hide_shaft[2], &hide_shaft[3], &hide_shaft[4], &hide_shaft[5], &hide_shaft[6], &hide_shaft[7], &hide_shaft[8], &hide_shaft[9], &hide_shaft[10], &hide_shaft[11], &hide_shaft[12], &hide_shaft[13], &hide_surface[0], &hide_surface[1], &hide_surface[2], &hide_surface[3], &hide_surface[4], &hide_surface[5], &hide_surface[6],
 		&hide_occluder[0].rule[0], &hide_occluder[0].rule[1], &hide_occluder[0].rule[2], &hide_occluder[0].rule[3], &hide_occluder[0].rule[4], &hide_occluder[0].rule[5], &hide_occluder[0].rule[6], &hide_occluder[0].rule[7], &hide_occluder[0].rule[8], &hide_occluder[0].rule[9],
 		&hide_occluder[1].rule[0], &hide_occluder[1].rule[1], &hide_occluder[1].rule[2], &hide_occluder[1].rule[3], &hide_occluder[1].rule[4], &hide_occluder[1].rule[5], &hide_occluder[1].rule[6], &hide_occluder[1].rule[7], &hide_occluder[1].rule[8], &hide_occluder[1].rule[9],
 		&hide_occluder[2].rule[0], &hide_occluder[2].rule[1], &hide_occluder[2].rule[2], &hide_occluder[2].rule[3], &hide_occluder[2].rule[4], &hide_occluder[2].rule[5], &hide_occluder[2].rule[6], &hide_occluder[2].rule[7], &hide_occluder[2].rule[8], &hide_occluder[2].rule[9],
@@ -751,6 +802,10 @@ FlareSettings settings_from(const FlareItems& it, const Value& value) {
 	q.strength = ratio(it.occlusion_strength);
 	q.shrink = ratio(it.occlusion_shrink);
 	q.depth = it.occlusion_depth.value;
+	s.shafts = { static_cast<ShaftKind>(it.shafts.value), ratio(it.shaft_strength), ratio(it.shaft_length), ratio(it.shaft_reach), ratio(it.shaft_soft), ratio(it.shaft_contrast), ratio(it.shaft_threshold), ratio(it.shaft_feather) };
+	s.shaft_layer = static_cast<int>(value(it.shaft_layer));
+	s.surface = { static_cast<SurfaceKind>(it.surface.value), ratio(it.surface_strength), ratio(it.surface_reach), ratio(it.surface_relief), ratio(it.surface_rim), ratio(it.surface_rim_width) };
+	s.surface_layer = static_cast<int>(value(it.surface_layer));
 	s.flicker = { static_cast<FlickerKind>(it.flicker.value), static_cast<float>(value(it.flicker_speed)), ratio(it.flicker_amount), ratio(it.flicker_size), ratio(it.flicker_irregular), it.flicker_each.value, static_cast<uint32_t>(value(it.flicker_seed)) };
 	for (size_t i = 0; i < s.knobs.size(); i++) s.knobs[i] = static_cast<float>(value(it.knob[i]) / 100.0);
 	const auto response = [&](const FlareItems::ResponseItems& r) {
@@ -965,7 +1020,13 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		settings.lights = lights.lights;
 		const FrameParams frame = make_frame(settings, w, h, w, h, 1.0f);
 		const Shutter shutter = open_shutter(video, it, raw, original, lights, picture, w, h);
-		r.render(ctx.Get(), tex, *flare, frame, settings.finish, &media, &path, &shutter); // 失敗しても後ろの処理は止めない
+		SceneParams scene;
+		if (settings.shafts.kind != ShaftKind::None || settings.surface.kind != SurfaceKind::None) {
+			FlareSettings open = settings;
+			open.lights = lights.open;
+			scene = resolve_scene(video, open, make_frame(open, w, h, w, h, 1.0f), is_object ? nullptr : tex, layers, w, h, &lights);
+		}
+		r.render(ctx.Get(), tex, *flare, frame, settings.finish, &media, &path, &shutter, &scene); // 失敗しても後ろの処理は止めない
 		if (measure) {
 			r.timer().end(ctx.Get());
 			r.timer().collect(ctx.Get());

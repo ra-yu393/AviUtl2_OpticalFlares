@@ -542,17 +542,17 @@ bool FlareRenderer::upload(ID3D11DeviceContext* ctx, ID3D11Buffer* buffer, const
 	return true;
 }
 
-void FlareRenderer::dispatch(ID3D11DeviceContext* ctx, ID3D11ComputeShader* cs, ID3D11UnorderedAccessView* uav, ID3D11ShaderResourceView* const (&srvs)[3], int w, int h) {
+void FlareRenderer::dispatch(ID3D11DeviceContext* ctx, ID3D11ComputeShader* cs, ID3D11UnorderedAccessView* uav, ID3D11ShaderResourceView* const (&srvs)[4], int w, int h) {
 	ctx->CSSetShader(cs, nullptr, 0);
 	ctx->CSSetConstantBuffers(0, 1, post_cb_.GetAddressOf());
 	ctx->CSSetSamplers(0, 1, sampler_.GetAddressOf());
-	ctx->CSSetShaderResources(0, 3, srvs);
+	ctx->CSSetShaderResources(0, 4, srvs);
 	ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 	ctx->Dispatch(static_cast<UINT>(w + 7) / 8, static_cast<UINT>(h + 7) / 8, 1);
 	ID3D11UnorderedAccessView* no_uav = nullptr;
-	ID3D11ShaderResourceView* no_srv[3] = {};
+	ID3D11ShaderResourceView* no_srv[4] = {};
 	ctx->CSSetUnorderedAccessViews(0, 1, &no_uav, nullptr);
-	ctx->CSSetShaderResources(0, 3, no_srv);
+	ctx->CSSetShaderResources(0, 4, no_srv);
 }
 
 bool FlareRenderer::run_bloom(ID3D11DeviceContext* ctx, const FinishParams& finish, float chroma) {
@@ -565,7 +565,7 @@ bool FlareRenderer::run_bloom(ID3D11DeviceContext* ctx, const FinishParams& fini
 		cb.size[0] = down_[i].w; cb.size[1] = down_[i].h;
 		cb.size[2] = src->w; cb.size[3] = src->h;
 		if (!upload(ctx, post_cb_.Get(), &cb, sizeof(cb))) return false;
-		dispatch(ctx, cs_down_.Get(), down_[i].uav.Get(), { src->srv.Get(), nullptr, nullptr }, down_[i].w, down_[i].h);
+		dispatch(ctx, cs_down_.Get(), down_[i].uav.Get(), { src->srv.Get(), nullptr, nullptr, nullptr }, down_[i].w, down_[i].h);
 		src = &down_[i];
 	}
 	// 段の重み。広がりの値を中心にしたなだらかな山で、合計は 1(強さが広がりで変わらない)
@@ -586,7 +586,7 @@ bool FlareRenderer::run_bloom(ID3D11DeviceContext* ctx, const FinishParams& fini
 		cb.opt[0] = has_small ? 1 : 0;
 		cb.val[0] = weight[i] / sum;
 		if (!upload(ctx, post_cb_.Get(), &cb, sizeof(cb))) return false;
-		dispatch(ctx, cs_up_.Get(), up_[i].uav.Get(), { down_[i].srv.Get(), has_small ? up_[i + 1].srv.Get() : nullptr, nullptr }, up_[i].w, up_[i].h);
+		dispatch(ctx, cs_up_.Get(), up_[i].uav.Get(), { down_[i].srv.Get(), has_small ? up_[i + 1].srv.Get() : nullptr, nullptr, nullptr }, up_[i].w, up_[i].h);
 	}
 	if (chroma > 0) {
 		// 縮小した画像はもう要らないので、書き込み先に使い回す
@@ -598,7 +598,7 @@ bool FlareRenderer::run_bloom(ID3D11DeviceContext* ctx, const FinishParams& fini
 		cb.map[2] = (static_cast<float>(plan_.out_h) * 0.5f * plan_.scale + static_cast<float>(plan_.margin_y)) * 0.5f;
 		cb.map[3] = chroma_steps(finish.quality);
 		if (!upload(ctx, post_cb_.Get(), &cb, sizeof(cb))) return false;
-		dispatch(ctx, cs_spread_.Get(), down_[0].uav.Get(), { up_[0].srv.Get(), nullptr, nullptr }, up_[0].w, up_[0].h);
+		dispatch(ctx, cs_spread_.Get(), down_[0].uav.Get(), { up_[0].srv.Get(), nullptr, nullptr, nullptr }, up_[0].w, up_[0].h);
 	}
 	return true;
 }
@@ -634,7 +634,7 @@ bool FlareRenderer::ensure_source_copy(const D3D11_TEXTURE2D_DESC& desc) {
 	return true;
 }
 
-bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const Global& global, const ColorSetup& color, bool bloom, const wchar_t** path) {
+bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const D3D11_TEXTURE2D_DESC& desc, const FinishParams& finish, const Global& global, const ColorSetup& color, bool bloom, ID3D11ShaderResourceView* scene, const wchar_t** path) {
 	const DXGI_FORMAT vf = view_format(desc.Format);
 	ID3D11ShaderResourceView* src = nullptr;
 	if (finish.output == OutputMode::OverSource) {
@@ -672,8 +672,9 @@ bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, co
 		}
 		cb.luma[r] = color.luma[static_cast<size_t>(r)];
 	}
+	cb.luma[3] = scene ? 1.0f : 0.0f;
 	if (!upload(ctx, post_cb_.Get(), &cb, sizeof(cb))) return false;
-	ID3D11ShaderResourceView* const srvs[3] = { light.srv.Get(), src, glow ? glow->srv.Get() : nullptr };
+	ID3D11ShaderResourceView* const srvs[4] = { light.srv.Get(), src, glow ? glow->srv.Get() : nullptr, scene };
 
 	UINT support = 0;
 	device_->CheckFormatSupport(vf, &support);
@@ -705,12 +706,12 @@ bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, co
 		ctx->PSSetConstantBuffers(0, 1, post_cb_.GetAddressOf());
 		ctx->PSSetSamplers(0, 1, sampler_.GetAddressOf());
 		set_output(ctx, rtv.Get(), width, height);
-		ctx->PSSetShaderResources(0, 3, srvs);
+		ctx->PSSetShaderResources(0, 4, srvs);
 		const float bf[4] = { 0, 0, 0, 0 };
 		ctx->OMSetBlendState(blend_copy_.Get(), bf, 0xffffffff);
 		ctx->Draw(3, 0);
-		ID3D11ShaderResourceView* no_srv[3] = {};
-		ctx->PSSetShaderResources(0, 3, no_srv);
+		ID3D11ShaderResourceView* no_srv[4] = {};
+		ctx->PSSetShaderResources(0, 4, no_srv);
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 		if (path) *path = L"PS/RTV";
 		return true;
@@ -719,7 +720,7 @@ bool FlareRenderer::composite(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, co
 	return false;
 }
 
-bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path, const Shutter* shutter) {
+bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const FlareDef& def, const FrameParams& frame, const FinishParams& finish, MediaSource* media, const wchar_t** path, const Shutter* shutter, const SceneParams* scene) {
 	if (path) *path = L"なし";
 	if (!ready_ || !dst) return false;
 	D3D11_TEXTURE2D_DESC desc = {};
@@ -757,7 +758,10 @@ bool FlareRenderer::render(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, const
 	if (!draw_elements(ctx, color)) return false;
 	// ブルームが作れなくても、光そのものは描く
 	const bool bloom = finish.bloom > 0 && !instances_.empty() && plan_bloom() && run_bloom(ctx, finish, chroma);
-	return composite(ctx, dst, desc, finish, def.global, color, bloom, path);
+	// 光の筋と照り返しも、作れなければ省く
+	ID3D11ShaderResourceView* added = nullptr;
+	if (scene && scene->used()) added = scene_.render(ctx, *scene, color, light_hue(def, to_work(frame), color, plan_.width, plan_.height, pictures), plan_.out_w, plan_.out_h, finish.quality == Quality::Light);
+	return composite(ctx, dst, desc, finish, def.global, color, bloom, added, path);
 }
 
 } // namespace flare

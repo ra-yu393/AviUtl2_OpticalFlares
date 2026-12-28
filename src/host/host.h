@@ -146,6 +146,9 @@ struct FlareSettings {
 	FinishParams finish;
 	LightOptions source;
 	OcclusionOptions occlusion;
+	ShaftParams shafts;                        // 光の筋
+	SurfaceParams surface;                     // 照り返し
+	int shaft_layer = 0, surface_layer = 0;    // 光の筋と照り返しに使う絵。1 から数えたレイヤー。0 なら自動
 	FlickerParams flicker;
 	RhythmOptions rhythm;
 	SoundOptions sound;
@@ -202,10 +205,12 @@ struct LightSnapshot {
 	Transform2D to_image;    // 画面の位置から、フレアを描く画像の中の位置への変換
 	std::vector<Point3> points; // 3D での光源の位置(2D の光源なら空)。「描く光源」で選ぶ前の並び
 	std::vector<float> hidden;  // 光源ごとの隠れ具合 0〜1(調べていなければ空)。並びは points と同じ
+	std::vector<LightSource> open; // ものに隠れた分を弱めていない光源(光の筋と照り返しで使う)
+	bool shaft_picture = true, surface_picture = true; // 光の筋・照り返しに使う絵があったか
 	std::vector<bool> occluders; // 隠すものごとに、オブジェクトや画像があったか(調べていなければ空)
 };
 // 光源の決め方や隠れ具合が、描いてみないと決まらないか(描いたときの LightSnapshot を編集ウィンドウで使うか)
-inline bool needs_snapshot(const FlareSettings& s) { return s.source.kind != LightKind::Point || s.occlusion.used(); }
+inline bool needs_snapshot(const FlareSettings& s) { return s.source.kind != LightKind::Point || s.occlusion.used() || s.shafts.kind != ShaftKind::None || s.surface.kind != SurfaceKind::None; }
 // 種類が「座標」「3D座標」のときの光源を決めて settings.lights に入れる。カメラは最後に描いたときのもの
 void place_points(FlareSettings* settings, const LightSnapshot& last, int width, int height);
 // 「3D座標」の光源の点(PointLight か PointExtra + n)の、画像の中の位置。カメラより後ろなら false

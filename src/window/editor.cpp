@@ -1187,6 +1187,8 @@ void Editor::global_properties() {
 		entrance_properties(false);
 		entrance_properties(true);
 		motion_properties();
+		shaft_properties();
+		surface_properties();
 	}
 	const Global base;
 	const RowLinks links{ &def.global.links, &def, "" };
@@ -1354,6 +1356,62 @@ void Editor::source_properties() {
 		using View = host::LightSnapshot::View;
 		const View v = focus_.snapshot.view;
 		item_note(v == View::Camera ? "視点: カメラ制御" : v == View::Edit ? "視点: 編集用の視点" : "視点: 標準(このフレアはカメラ制御の対象になっていません)");
+	}
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+// もののすき間から差す光
+void Editor::shaft_properties() {
+	namespace item = host::item;
+	ShaftParams& s = focus_.settings.shafts;
+	if (!plain_header("光の筋", s.kind != ShaftKind::None)) return;
+	ImGui::PushID("shafts");
+	s.kind = static_cast<ShaftKind>(item_select("種類", item::kShafts, item::kShaftsList, static_cast<int>(s.kind)));
+	const bool shadow = s.kind == ShaftKind::AlphaShadow || s.kind == ShaftKind::DarkShadow, by_alpha = s.kind == ShaftKind::AlphaShadow || s.kind == ShaftKind::Alpha;
+	if (s.kind == ShaftKind::None) {
+		item_note("文字や木のすき間から、光が差しているように見せます");
+	} else {
+		item_layer("使う絵", item::kShaftLayer, &focus_.settings.shaft_layer, !focus_.is_object ? "自動(掛けている画像)" : by_alpha ? "自動(すぐ上のオブジェクト)" : "自動(下の絵の全体)");
+		item_percent("強さ", item::kShaftStrength, &s.strength, 10);
+		item_percent("長さ", item::kShaftLength, &s.length, 4);
+		tooltip(shadow ? "影が伸びる長さ" : "光が伸びる長さ");
+		item_percent("届く範囲", item::kShaftReach, &s.reach, 10);
+		tooltip("光源から、光が見えなくなる所まで。100% で画面の短い辺と同じ");
+		item_percent("やわらかさ", item::kShaftSoft, &s.soft);
+		if (shadow) item_percent("影の濃さ", item::kShaftContrast, &s.contrast);
+		if (!by_alpha) {
+			item_percent("しきい値", item::kShaftThreshold, &s.threshold);
+			item_percent("なだらかさ", item::kShaftFeather, &s.feather);
+		}
+		item_note(focus_.has_snapshot && !focus_.snapshot.shaft_picture ? "使う絵がこのフレームにありません" : "本体の画面に出ます。このプレビューには出ません");
+	}
+	ImGui::PopID();
+	ImGui::Spacing();
+}
+
+// 下の絵や輪郭に当たる光
+void Editor::surface_properties() {
+	namespace item = host::item;
+	SurfaceParams& s = focus_.settings.surface;
+	if (!plain_header("照り返し", s.kind != SurfaceKind::None)) return;
+	ImGui::PushID("surface");
+	s.kind = static_cast<SurfaceKind>(item_select("種類", item::kSurface, item::kSurfaceList, static_cast<int>(s.kind)));
+	if (s.kind == SurfaceKind::None) {
+		item_note("下の絵や文字に、フレアの光が当たっているように見せます");
+	} else {
+		item_layer("当てる絵", item::kSurfaceLayer, &focus_.settings.surface_layer, !focus_.is_object ? "自動(掛けている画像)" : s.kind == SurfaceKind::Rim ? "自動(すぐ上のオブジェクト)" : "自動(下の絵の全体)");
+		item_percent("強さ", item::kSurfaceStrength, &s.strength, 10);
+		item_percent("届く範囲", item::kSurfaceReach, &s.reach, 10);
+		tooltip("光源から、光が届かなくなる所まで。100% で画面の短い辺と同じ");
+		if (s.kind == SurfaceKind::Whole) {
+			item_percent("凹凸", item::kSurfaceRelief, &s.relief);
+			tooltip("絵の明るい所を高いとみなして、光源のほうを向いた面を明るくする");
+		}
+		item_percent("輪郭の光", item::kSurfaceRim, &s.rim, 10);
+		item_percent("輪郭の太さ", item::kSurfaceRimWidth, &s.rim_width, 0.2f);
+		tooltip("オブジェクトの絵に当てるときだけ、光源のほうを向いた縁が光る");
+		item_note(focus_.has_snapshot && !focus_.snapshot.surface_picture ? "当てる絵がこのフレームにありません" : "本体の画面に出ます。このプレビューには出ません");
 	}
 	ImGui::PopID();
 	ImGui::Spacing();

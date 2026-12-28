@@ -19,7 +19,7 @@ PinnedPlane pin_to_screen(FILTER_PROC_VIDEO* video);
 // レンダラーを使い始める前にそろえておく
 class LayerImages {
 public:
-	// 光源・隠すもの・要素の画像に使うレイヤーの絵を集める。has_image はフィルタ効果のとき true
+	// 光源・隠すもの・光の筋・照り返し・要素の画像に使うレイヤーの絵を集める。has_image はフィルタ効果のとき true
 	void collect(FILTER_PROC_VIDEO* video, const FlareSettings& settings, const FlareDef& flare, bool has_image);
 	// layer は 0 から数えた番号。無ければ nullptr
 	ID3D11Texture2D* get(int layer) const;
@@ -46,6 +46,8 @@ struct PictureLights {
 // width x height は描く画像の大きさ。結果は中心からのずれ(ピクセル)
 // picture には、絵から見つけた光源が入る(lights_at で使う)
 LightSnapshot resolve_lights(FILTER_PROC_VIDEO* video, ID3D11DeviceContext* ctx, LightSamplers& samplers, const FlareSettings& settings, ID3D11Texture2D* image, const LayerImages& layers, const PinnedPlane& plane, int width, int height, PictureLights* picture);
+// 光の筋と照り返しに使う絵と光源。frame は、now の open を光源にして作ったもの
+SceneParams resolve_scene(FILTER_PROC_VIDEO* video, const FlareSettings& settings, const FrameParams& frame, ID3D11Texture2D* image, const LayerImages& layers, int width, int height, LightSnapshot* now);
 // 今から settings.shift 秒だけ離れた時刻の光源。now は今の時刻の結果で、隠れ具合とカメラはそのまま使う
 std::vector<LightSource> lights_at(FILTER_PROC_VIDEO* video, const FlareSettings& settings, const LightSnapshot& now, const PictureLights& picture, int width, int height);
 int64_t object_id(FILTER_PROC_VIDEO* video);

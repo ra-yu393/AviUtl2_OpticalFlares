@@ -14,6 +14,7 @@
 #include "gpu/state_guard.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -915,6 +916,150 @@ void test_blur() {
 	media = nullptr;
 }
 
+// 光の筋と照り返し。160x90 の絵の、中央から少し右に 20x20 の四角を置き、その左に光源を置く
+void test_scene() {
+	constexpr int W = 320, H = 180;
+	media = nullptr;
+	FinishParams fin;
+	fin.dither = false;
+	fin.tonemap = ToneMap::None;
+	FlareDef dark = single(ElementType::Glow); // フレア自体は見えないくらい暗くして、筋と照り返しだけを見る
+	dark.elements[0].brightness = 0;
+	const auto picture = [&](const std::function<std::array<float, 4>(int, int)>& at, UINT samples = 1) {
+		D3D11_TEXTURE2D_DESC d = {};
+		d.Width = W; d.Height = H; d.MipLevels = d.ArraySize = 1;
+		d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		d.SampleDesc.Count = samples;
+		d.BindFlags = samples > 1 ? UINT{ D3D11_BIND_RENDER_TARGET } : kUavBind;
+		std::vector<uint8_t> px(static_cast<size_t>(W * H) * 4);
+		for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+			const auto c = at(x, y);
+			for (size_t k = 0; k < 4; k++) px[static_cast<size_t>(y * W + x) * 4 + k] = static_cast<uint8_t>(std::lround(c[k] * 255));
+		}
+		D3D11_SUBRESOURCE_DATA init = { px.data(), W * 4, 0 };
+		ComPtr<ID3D11Texture2D> t;
+		dev->CreateTexture2D(&d, samples > 1 ? nullptr : &init, &t);
+		return t;
+	};
+	const auto block = picture([](int x, int y) -> std::array<float, 4> { if (x >= 180 && x < 200 && y >= 80 && y < 100) return { 0.5f, 0.5f, 0.5f, 1 }; return { 0, 0, 0, 0 }; });
+	SceneParams none;
+	const auto scene_of = [&](ID3D11Texture2D* t, float x, float y) {
+		SceneParams s;
+		s.shaft_picture.texture = s.surface_picture.texture = t;
+		s.shaft_picture.to_picture = s.surface_picture.to_picture = Transform2D::place(0, 0, 0, 1.0f / W, 1.0f / H);
+		LightSource l;
+		l.x = x; l.y = y; l.brightness = 1;
+		s.lights = { l };
+		return s;
+	};
+	const auto shot = [&](const SceneParams& s, const FlareDef& d, DXGI_FORMAT fmt = DXGI_FORMAT_R16G16B16A16_FLOAT, UINT bind = kUavBind, const float* fill = nullptr) {
+		auto t = texture(W, H, fmt, bind, fill);
+		CHECK(renderer.render(ctx.Get(), t.Get(), d, frame_for(W, H, 0.45f, 0.5f), fin, nullptr, nullptr, nullptr, &s));
+		return read(t.Get());
+	};
+	const float lx = 144, ly = 90;
+	SceneParams s = scene_of(block.Get(), lx, ly);
+
+	// 使わないときは、1ビットも変わらない
+	const FlareDef lit = preset(0);
+	const Image plain = shot(none, lit);
+	CHECK(max_diff(plain, draw(W, H, lit, frame_for(W, H, 0.45f, 0.5f), fin)) == 0);
+	CHECK(max_diff(plain, shot(s, lit)) == 0); // 絵はあるが、種類が「なし」
+	s.shafts.kind = ShaftKind::AlphaShadow;
+	s.shaft_picture.texture = nullptr;
+	CHECK(max_diff(plain, shot(s, lit)) == 0); // 絵が無い
+	s.shaft_picture.texture = block.Get();
+
+	// 不透明な所の影: 四角の右側(光源の反対)は暗く、左右対称の左側と、上下は明るい
+	const Image shadow = shot(s, dark);
+	CHECK(all_finite(shadow));
+	const float behind = shadow.at(230, 90)[0], open = shadow.at(58, 90)[0], side = shadow.at(144, 4)[0];
+	std::printf("  光の筋: 四角の後ろ %.3f、反対側 %.3f、上 %.3f\n", behind, open, side);
+	CHECK(open > 0.15f && behind < open * 0.8f && side > 0.15f);
+	CHECK(shadow.at(300, 90)[0] < 0.01f || shadow.at(300, 90)[0] < shadow.at(230, 40)[0] + 0.05f);
+	for (int x = 20; x < 130; x += 5) CHECK(shadow.at(x, 90)[0] <= shadow.at(x + 5, 90)[0] + 0.01f); // 離れるほど暗い
+	{
+		SceneParams more = s;
+		more.shafts.contrast = 1;
+		CHECK(shot(more, dark).at(230, 90)[0] < behind - 0.01f);
+		more.in_front = { true }; // 絵より手前の光源は、影を作らない
+		const Image front = shot(more, dark);
+		CHECK_NEAR(front.at(230, 90)[0], front.at(58, 90)[0], 0.02);
+		more = s;
+		more.shafts.strength = 0;
+		CHECK(max_diff(shot(more, dark), shot(none, dark)) == 0);
+		more = s;
+		more.shafts.reach = 0.3f; // 54 ピクセルより先には届かない
+		CHECK(shot(more, dark).at(60, 90)[0] < 0.01f && shot(more, dark).at(120, 90)[0] > 0.05f);
+		more = s;
+		more.lights[0].brightness = 0;
+		CHECK(max_diff(shot(more, dark), shot(none, dark)) == 0);
+		more = s;
+		more.shaft_picture.alpha = 0; // 見えない絵は影を作らない
+		CHECK_NEAR(shot(more, dark).at(230, 90)[0], open, 0.02);
+	}
+	// 種類が違っても、向きは同じ。どの品質・書き込み方でも壊れない
+	s.shafts.kind = ShaftKind::Alpha;
+	const Image out = shot(s, dark);
+	std::printf("  不透明な所から: 後ろ %.3f、反対側 %.3f\n", out.at(215, 90)[0], out.at(58, 90)[0]);
+	CHECK(out.at(215, 90)[0] > 0.05f && out.at(58, 90)[0] < 0.01f && out.at(215, 30)[0] < 0.01f);
+	const auto red = picture([](int x, int y) -> std::array<float, 4> { if (x >= 180 && x < 200 && y >= 80 && y < 100) return { 1, 0.1f, 0.1f, 1 }; return { 0.1f, 0.1f, 0.1f, 1 }; });
+	s = scene_of(red.Get(), lx, ly);
+	s.shafts.kind = ShaftKind::Bright;
+	s.shafts.threshold = 0.2f;
+	const Image tail = shot(s, dark);
+	std::printf("  明るい所から: %.3f %.3f %.3f\n", tail.at(215, 90)[0], tail.at(215, 90)[1], tail.at(215, 90)[2]);
+	CHECK(tail.at(215, 90)[0] > 0.05f && tail.at(215, 90)[0] > tail.at(215, 90)[1] * 2 && tail.at(58, 90)[0] < 0.01f); // 絵の色が伸びる
+	s.shafts.kind = ShaftKind::DarkShadow;
+	const Image flipped = shot(s, dark); // 明るい四角の方向だけ、光が通る
+	CHECK(flipped.at(230, 90)[0] > flipped.at(58, 90)[0] + 0.01f);
+
+	// 照り返し: 光源の近くだけ明るくなり、絵の無い所には何も足さない
+	const auto wide = picture([](int x, int y) -> std::array<float, 4> { if (x >= 40 && x < 280 && y >= 110 && y < 170) return { 0.5f, 0.25f, 0.5f, 1 }; return { 0, 0, 0, 0 }; });
+	s = scene_of(wide.Get(), 100, 60);
+	s.surface.kind = SurfaceKind::Whole;
+	s.surface.rim = 0;
+	const Image on = shot(s, dark);
+	std::printf("  照り返し: 近く %.3f(緑 %.3f)、遠く %.3f、外 %.3f\n", on.at(100, 140)[0], on.at(100, 140)[1], on.at(270, 140)[0], on.at(100, 80)[0]);
+	CHECK(on.at(100, 140)[0] > 0.1f && on.at(100, 140)[1] < on.at(100, 140)[0] && on.at(270, 140)[0] < 0.02f && on.at(100, 80)[0] < 0.004f && on.at(100, 175)[0] < 0.004f);
+	// 輪郭だけ: 光源のほうを向いた上の縁だけが光る
+	s.surface.kind = SurfaceKind::Rim;
+	s.surface.rim = 1;
+	s.surface.rim_width = 0.02f;
+	const Image rim = shot(s, dark);
+	std::printf("  輪郭: 上 %.3f、中 %.3f、下 %.3f\n", rim.at(100, 111)[0], rim.at(100, 140)[0], rim.at(100, 168)[0]);
+	CHECK(rim.at(100, 111)[0] > 0.1f && rim.at(100, 140)[0] < 0.01f && rim.at(100, 168)[0] < 0.01f);
+	const auto full = picture([](int, int) -> std::array<float, 4> { return { 0.5f, 0.5f, 0.5f, 1 }; });
+	s.surface_picture.texture = full.Get(); // 画面いっぱいの絵の端は、輪郭とみなさない
+	s.surface_picture.opaque = true;
+	const Image edge = shot(s, dark);
+	CHECK(edge.at(100, 0)[0] < 0.01f && edge.at(0, 60)[0] < 0.01f);
+
+	// 両方を、いろいろな書式・書き込み方・大きさ・品質で
+	const float mid[4] = { 0.4f, 0.4f, 0.4f, 1 };
+	s = scene_of(wide.Get(), 100, 60);
+	s.surface.kind = SurfaceKind::Whole;
+	s.shafts.kind = ShaftKind::AlphaShadow;
+	const Image base = shot(none, dark, DXGI_FORMAT_R8G8B8A8_UNORM, kUavBind, mid);
+	for (const UINT bind : { kUavBind, static_cast<UINT>(D3D11_BIND_RENDER_TARGET) }) {
+		const Image both = shot(s, dark, DXGI_FORMAT_R8G8B8A8_UNORM, bind, mid);
+		CHECK(both.at(100, 140)[0] > base.at(100, 140)[0] + 0.05f && both.at(100, 20)[0] > base.at(100, 20)[0] + 0.05f && both.at(100, 20)[3] == 1);
+	}
+	// 光源が 40 個あっても、画面の外にあっても、おかしな値にならない
+	for (int i = 0; i < 40; i++) { LightSource l = s.lights[0]; l.x = -200.0f + 20.0f * static_cast<float>(i); l.y = i % 3 ? -50.0f : 90.0f; l.brightness = i % 5 ? 0.3f : 100.0f; s.lights.push_back(l); }
+	s.shafts.length = 4; s.shafts.soft = 1; s.surface.rim_width = 0.2f; s.shafts.reach = 10;
+	CHECK(all_finite(shot(s, lit)));
+	s.lights = { s.lights[0] };
+	s.shafts.reach = s.surface.reach = 0; s.shafts.length = 0; s.shafts.soft = 0;
+	CHECK(all_finite(shot(s, lit)));
+	// 読めない絵(マルチサンプル)でも、フレアは描く
+	if (const auto multi = picture([](int, int) -> std::array<float, 4> { return {}; }, 4)) {
+		s = scene_of(multi.Get(), lx, ly);
+		s.shafts.kind = ShaftKind::Alpha; s.surface.kind = SurfaceKind::Whole;
+		CHECK(max_diff(plain, shot(s, lit)) == 0);
+	}
+}
+
 int main(int argc, char** argv) {
 	static LOG_HANDLE logger;
 	logger.log = logger.info = logger.warn = logger.error = logger.verbose = [](LOG_HANDLE*, LPCWSTR m) { std::printf("%s\n", wide_to_utf8(m).c_str()); };
@@ -961,6 +1106,7 @@ int main(int argc, char** argv) {
 	test_evolution();
 	test_twinkle();
 	test_blur();
+	test_scene();
 	test_state_guard();
 	return finish("render_tests");
 }

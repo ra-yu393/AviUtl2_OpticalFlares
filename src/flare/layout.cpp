@@ -663,4 +663,29 @@ void build_pieces(const FlareDef& def, const FrameParams& frame, const ColorSetu
 	build(def, frame, color, width, height, media, nullptr, out, margin_x, margin_y);
 }
 
+Vec3 light_hue(const FlareDef& def, const FrameParams& frame, const ColorSetup& color, int width, int height, const std::vector<MediaInfo>& media) {
+	// 光源が隠れていても、端で弱めてあっても、同じ色になるように、画面の決まった所に1つだけ置いて調べる
+	FrameParams f = frame;
+	f.lights.reset();
+	f.entrance = {};
+	f.brightness = f.scale = 1;
+	f.twinkle = 0;
+	f.center[0] = static_cast<float>(width) * 0.5f;
+	f.center[1] = static_cast<float>(height) * 0.5f;
+	f.light[0] = f.center[0] - f.unit * 0.3f;
+	f.light[1] = f.center[1] - f.unit * 0.2f;
+	std::vector<Instance> shapes;
+	build_instances(def, f, color, width, height, media, &shapes);
+	Vec3 sum{ 0, 0, 0 };
+	for (const Instance& s : shapes) {
+		if (std::hypot(s.pos[0] - f.light[0], s.pos[1] - f.light[1]) > f.unit * 0.02f) continue;
+		const float area = std::max((s.lmax[0] - s.lmin[0]) * (s.lmax[1] - s.lmin[1]), 0.0f);
+		for (size_t k = 0; k < 3; k++) sum[k] += std::max(s.color[0][k] + s.color[1][k], 0.0f) * std::sqrt(area);
+	}
+	const Vec3 tint = mul(color.srgb_to_work, { srgb_to_linear(f.tint[0]), srgb_to_linear(f.tint[1]), srgb_to_linear(f.tint[2]) });
+	const float top = std::max({ sum[0], sum[1], sum[2] }), level = std::max({ tint[0], tint[1], tint[2], 0.0f });
+	if (!(top > 0) || !std::isfinite(top)) return tint;
+	return { sum[0] / top * level, sum[1] / top * level, sum[2] / top * level };
+}
+
 } // namespace flare

@@ -395,7 +395,7 @@ int main(int argc, char** argv) {
 			if (wcscmp(head[0], L"hiderule") != 0) names[head[1]]++;
 		}
 		for (const auto& n : names) CHECK(n.second == 1);
-		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"モーションブラー", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
+		for (const wchar_t* g : { L"基本", L"つまみ", L"光源", L"画面外", L"遮蔽", L"ちらつき", L"リズム", L"音", L"登場", L"退場", L"モーションブラー", L"光の筋", L"照り返し", L"カメラ", L"仕上げ", L"色空間", L"フレア", L"診断" }) {
 			CHECK(names.count(g) && names.count(std::wstring(g) + L"::初期値に戻す"));
 		}
 	}
@@ -792,6 +792,56 @@ int main(int argc, char** argv) {
 	fade->value = 0;
 	lx->value = -100;
 	CHECK(errors == 0);
+
+	// 光の筋と照り返し: 自動なら、すぐ上のオブジェクト(中央に 200x120 の四角)の絵を使う
+	{
+		auto* shafts = find_item<FILTER_ITEM_SELECT>(filters[0], L"光の筋::種類");
+		auto* shaft_layer = find_item<FILTER_ITEM_TRACK>(filters[0], L"光の筋::レイヤー");
+		auto* surface = find_item<FILTER_ITEM_SELECT>(filters[0], L"照り返し::種類");
+		auto* surface_layer = find_item<FILTER_ITEM_TRACK>(filters[0], L"照り返し::レイヤー");
+		const LPCWSTR keep = data->value;
+		data->value = LR"({"schema":1,"elements":[{"type":"glow","size":0.05,"brightness":0.01}]})";
+		const auto at = [&](double x, double y, int px, int py) { lx->value = x; ly->value = y; run(); return pixel(px, py); };
+		const int none = at(-160, 0, 60, 180), none_right = pixel(440, 180);
+		shafts->value = 1;
+		copied.clear();
+		const int left = at(-160, 0, 60, 180), right = pixel(440, 180), over = pixel(160, 40);
+		std::printf("  光の筋: なし %d・%d、手前 %d、四角の後ろ %d、上 %d\n", none, none_right, left, right, over);
+		CHECK(copied == L"layer:1+" && left > none + 20 && over > 20 && right < left / 2);
+		// ものの後ろに光源が隠れても、筋は消えない
+		auto* cover = find_item<FILTER_ITEM_SELECT>(filters[0], L"遮蔽::隠し方");
+		cover->value = 1;
+		shafts->value = 4;
+		CHECK(at(0, 0, 320, 100) > 15);
+		cover->value = 0;
+		shafts->value = 1;
+		target.x = 100000; // 絵が遠くへ動くと、影も無くなる
+		CHECK(at(-160, 0, 440, 180) > right + 10);
+		target.x = 0;
+		shaft_layer->value = 2; // 何も無いレイヤー
+		CHECK(at(-160, 0, 60, 180) == none);
+		shaft_layer->value = 0;
+		shafts->value = 0;
+
+		surface->value = 2; // 輪郭だけ: 光源のほうを向いた左の縁(x = 220)
+		const int rim = at(-160, 0, 221, 180), inside = pixel(320, 180), far_rim = pixel(418, 180);
+		std::printf("  照り返し: 輪郭 %d、中 %d、反対の縁 %d\n", rim, inside, far_rim);
+		CHECK(rim > 30 && inside < rim / 2 && far_rim < rim / 2);
+		surface_layer->value = 1;
+		CHECK(at(-160, 0, 221, 180) == rim);
+		surface_layer->value = 2;
+		CHECK(at(-160, 0, 221, 180) < 10);
+		surface_layer->value = 0;
+		const int reads = framebuffer_reads;
+		surface->value = 1; // 全体: 自動なら、下の絵
+		run();
+		CHECK(framebuffer_reads > reads);
+		framebuffer_reads = 0;
+		surface->value = 0;
+		data->value = keep;
+		lx->value = -100; ly->value = -50;
+		CHECK(errors == 0);
+	}
 
 	// 遮蔽: 自動なら、すぐ上のオブジェクト(中央に 200x120 の四角)の不透明な所に隠れる
 	auto* hide = find_item<FILTER_ITEM_SELECT>(filters[0], L"遮蔽::隠し方");
@@ -1349,6 +1399,52 @@ int main(int argc, char** argv) {
 	CHECK(values[L"モーションブラー::シャッター角度"] == "180.00");
 	values.erase(L"モーションブラー::シャッター角度");
 	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+
+	// 窓から光の筋と照り返しを選ぶ
+	click(700, 719); // 「モーションブラー」を閉じる
+	pump(300);
+	click(700, 433); // 「光源」を閉じて、場所を空ける
+	pump(300);
+	const auto wheel = [](int x, int y, int amount) {
+		mouse(x, y);
+		INPUT in = {};
+		in.type = INPUT_MOUSE;
+		in.mi.dwFlags = MOUSEEVENTF_WHEEL;
+		in.mi.mouseData = static_cast<DWORD>(amount * WHEEL_DELTA);
+		SendInput(1, &in, sizeof(in));
+		pump(400);
+	};
+	click(700, 685); // 「光の筋」の見出し
+	pump(300);
+	click(860, 713); // 「種類」
+	pump(300);
+	click(800, 615); // 上に開く。2番目の「不透明な所の影」
+	pump(300);
+	std::printf("  光の筋 %s\n", values[L"光の筋::種類"].c_str());
+	CHECK(values[L"光の筋::種類"] == utf8(L"不透明な所の影"));
+	if (argc > 14) { wheel(700, 600, -4); std::printf("hold14\n"); std::fflush(stdout); pump(std::atoi(argv[14]) * 1000); wheel(700, 600, 20); }
+	values.erase(L"光の筋::種類");
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	click(700, 685);
+	pump(300);
+	click(700, 713); // 「照り返し」の見出し
+	pump(300);
+	click(860, 741); // 「種類」
+	pump(300);
+	if (argc > 15) { std::printf("hold15\n"); std::fflush(stdout); pump(std::atoi(argv[15]) * 1000); }
+	click(800, 689); // 上に開く。2番目の「全体と輪郭」
+	pump(300);
+	std::printf("  照り返し %s\n", values[L"照り返し::種類"].c_str());
+	CHECK(values[L"照り返し::種類"] == utf8(L"全体と輪郭"));
+	if (argc > 16) { wheel(700, 600, -4); std::printf("hold16\n"); std::fflush(stdout); pump(std::atoi(argv[16]) * 1000); wheel(700, 600, 20); }
+	values.erase(L"照り返し::種類");
+	listeners[EVENT_TYPE::UPDATE_OBJECT](nullptr);
+	pump(300);
+	click(700, 713);
+	pump(300);
+	click(700, 433); // 「光源」を開いておく
 	pump(300);
 
 	// ほかのオブジェクトの絵を使う要素: 本体が描いたときの写しを、窓のプレビューでも使う
