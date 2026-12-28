@@ -25,12 +25,16 @@ struct GridRequest {
 class GridSampler {
 public:
 	// 失敗したら理由をログに出して false。画像がそのままでは読めなければ写しを作る
-	bool sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const GridRequest& request, SampleGrid* out);
+	bool sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const GridRequest& request, SampleGrid* out) { return start(ctx, image, request) && read(ctx, out); }
+	// sample を2つに分けたもの。絵がいくつもあるときは、先に全部 start しておくと、GPU を待つのが1回分で済む
+	bool start(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const GridRequest& request);
+	bool read(ID3D11DeviceContext* ctx, SampleGrid* out);
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
 	bool init(ID3D11Device* device);
 	bool plan(int w, int h);
+	bool give_up(const wchar_t* why);
 
 	ComPtr<ID3D11Device> device_;
 	bool failed_ = false, warned_ = false;
@@ -39,6 +43,7 @@ private:
 	ComPtr<ID3D11Texture2D> grid_, staging_;
 	ComPtr<ID3D11UnorderedAccessView> uav_;
 	int w_ = 0, h_ = 0;
+	D3D11_TEXTURE2D_DESC asked_ = {}; // 最後に頼まれた画像(ログ用)
 	D3D11_TEXTURE2D_DESC copy_desc_ = {};
 	ComPtr<ID3D11Texture2D> copy_;
 	ComPtr<ID3D11ShaderResourceView> copy_srv_;

@@ -815,6 +815,19 @@ static void test_covered() {
 	CHECK(covered(g, to, 300, 100, 0) == 1 && covered(g, to, NAN, 0, 5) == 0 && covered({}, to, 0, 0, 5) == 0);
 	float last = 0;
 	for (int x = 100; x <= 300; x += 5) { const float v = covered(g, to, static_cast<float>(x), 100, 60); CHECK(v >= last - 0.02f); last = v; } // 近づくほど隠れる
+
+	// 隠すものが2つ: 左上と右、左下と右のように重なり方が違っても、隠れた所の合計になる
+	SampleGrid left = g, half = g;
+	for (int y = 0; y < 20; y++) for (int x = 0; x < 40; x++) {
+		left.cells[static_cast<size_t>(y * 40 + x) * 4 + 3] = x < 20 ? 1.0f : 0.0f;
+		half.cells[static_cast<size_t>(y * 40 + x) * 4 + 3] = 0.5f;
+	}
+	const auto both = [&](const SampleGrid& a, float alpha_a, const SampleGrid& b, float alpha_b) { return covered(std::vector<Cover>{ { &a, to, alpha_a }, { &b, to, alpha_b } }, 200, 100, 40); };
+	CHECK_NEAR(both(g, 1, left, 1), 1, 0.03);      // 半分ずつ隠すと、全部隠れる
+	CHECK_NEAR(both(g, 1, g, 1), 0.5, 0.03);       // 同じ半分を隠すものは、二重に数えない
+	CHECK_NEAR(both(half, 1, half, 1), 0.75, 1e-3); // 半透明が2枚
+	CHECK_NEAR(both(g, 0, left, 1), 0.5, 0.03);    // 見えないものは隠さない
+	CHECK(covered(std::vector<Cover>{}, 200, 100, 40) == 0);
 }
 
 // 近似を使わない光線の追跡(2次元、スネルの法則)。センサーでの高さを返す

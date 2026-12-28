@@ -1,6 +1,8 @@
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
+#include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <string>
@@ -91,14 +93,22 @@ struct LightOptions {
 
 // 光源をものの後ろに隠す。値は items.h の kOcclusionList と同じ
 enum class OcclusionKind : int { None = 0, Alpha, Bright, Dark };
+struct OccluderOptions {
+	OcclusionKind kind = OcclusionKind::Alpha;
+	int layer = 0;                       // 1 から数えたレイヤー。0 なら自動
+	float threshold = 0.5f, soft = 0.2f; // 明るい所・暗い所の分かれ目
+};
 struct OcclusionOptions {
-	OcclusionKind kind = OcclusionKind::None;
-	int layer = 0;         // 1 から数えたレイヤー。0 なら自動
+	OccluderOptions first{ OcclusionKind::None, 0, 0.5f, 0.2f }; // 1つめ。None なら、全体を使わない
+	int extra_count = 0;
+	std::array<OccluderOptions, 5> extra;                        // 2つめから後
 	float radius = 0.03f;  // 光源の半径。1 = 画面の短い辺
 	float strength = 1;    // 0〜1。隠れたときの弱め方
 	float shrink = 0;      // 0〜1。隠れたときの縮め方
-	float threshold = 0.5f, soft = 0.2f; // 明るい所・暗い所の分かれ目
 	bool depth = true;     // 3D の光源は、手前にあるものだけに隠れる
+	bool used() const { return first.kind != OcclusionKind::None; }
+	int count() const { return used() ? 1 + std::clamp(extra_count, 0, static_cast<int>(extra.size())) : 0; }
+	const OccluderOptions& at(int i) const { return i == 0 ? first : extra[static_cast<size_t>(i - 1)]; }
 };
 
 // 曲のテンポに合わせて動かす
@@ -192,10 +202,10 @@ struct LightSnapshot {
 	Transform2D to_image;    // 画面の位置から、フレアを描く画像の中の位置への変換
 	std::vector<Point3> points; // 3D での光源の位置(2D の光源なら空)。「描く光源」で選ぶ前の並び
 	std::vector<float> hidden;  // 光源ごとの隠れ具合 0〜1(調べていなければ空)。並びは points と同じ
-	bool occluder = true;       // 隠すもののオブジェクトや画像があったか
+	std::vector<bool> occluders; // 隠すものごとに、オブジェクトや画像があったか(調べていなければ空)
 };
 // 光源の決め方や隠れ具合が、描いてみないと決まらないか(描いたときの LightSnapshot を編集ウィンドウで使うか)
-inline bool needs_snapshot(const FlareSettings& s) { return s.source.kind != LightKind::Point || s.occlusion.kind != OcclusionKind::None; }
+inline bool needs_snapshot(const FlareSettings& s) { return s.source.kind != LightKind::Point || s.occlusion.used(); }
 // 種類が「座標」「3D座標」のときの光源を決めて settings.lights に入れる。カメラは最後に描いたときのもの
 void place_points(FlareSettings* settings, const LightSnapshot& last, int width, int height);
 // 「3D座標」の光源の点(PointLight か PointExtra + n)の、画像の中の位置。カメラより後ろなら false

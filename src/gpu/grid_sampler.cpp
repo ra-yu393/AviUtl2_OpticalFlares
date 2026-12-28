@@ -54,18 +54,19 @@ bool GridSampler::plan(int w, int h) {
 	return true;
 }
 
-bool GridSampler::sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const GridRequest& request, SampleGrid* out) {
-	*out = SampleGrid{};
+bool GridSampler::give_up(const wchar_t* why) {
+	if (!warned_) FERR(L"絵を調べられません: %ls(%ux%u %ls)", why, asked_.Width, asked_.Height, dxgi_format_name(asked_.Format));
+	warned_ = true; // 毎フレーム同じログを出さない
+	return false;
+}
+
+bool GridSampler::start(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const GridRequest& request) {
 	ComPtr<ID3D11Device> device;
 	image->GetDevice(&device);
 	if (!init(device.Get())) return false;
 	D3D11_TEXTURE2D_DESC desc;
 	image->GetDesc(&desc);
-	const auto give_up = [&](const wchar_t* why) {
-		if (!warned_) FERR(L"絵を調べられません: %ls(%ux%u %ls)", why, desc.Width, desc.Height, dxgi_format_name(desc.Format));
-		warned_ = true; // 毎フレーム同じログを出さない
-		return false;
-	};
+	asked_ = desc;
 	if (desc.SampleDesc.Count != 1) return give_up(L"マルチサンプルの画像は読めません");
 	int gw, gh;
 	grid_size(static_cast<int>(desc.Width), static_cast<int>(desc.Height), request.short_side, &gw, &gh);
@@ -105,13 +106,18 @@ bool GridSampler::sample(ID3D11DeviceContext* ctx, ID3D11Texture2D* image, const
 	ctx->CSSetShaderResources(0, 1, &no_srv);
 
 	ctx->CopyResource(staging_.Get(), grid_.Get());
+	return true;
+}
+
+bool GridSampler::read(ID3D11DeviceContext* ctx, SampleGrid* out) {
+	*out = SampleGrid{};
 	D3D11_MAPPED_SUBRESOURCE m = {};
 	if (FAILED(ctx->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return give_up(L"結果を読み取れません");
-	out->w = gw;
-	out->h = gh;
-	out->cells.resize(static_cast<size_t>(gw) * static_cast<size_t>(gh) * 4);
-	for (int y = 0; y < gh; y++) {
-		std::memcpy(&out->cells[static_cast<size_t>(y) * static_cast<size_t>(gw) * 4], static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(m.RowPitch) * static_cast<size_t>(y), static_cast<size_t>(gw) * 16);
+	out->w = w_;
+	out->h = h_;
+	out->cells.resize(static_cast<size_t>(w_) * static_cast<size_t>(h_) * 4);
+	for (int y = 0; y < h_; y++) {
+		std::memcpy(&out->cells[static_cast<size_t>(y) * static_cast<size_t>(w_) * 4], static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(m.RowPitch) * static_cast<size_t>(y), static_cast<size_t>(w_) * 16);
 	}
 	ctx->Unmap(staging_.Get(), 0);
 	return true;

@@ -58,6 +58,17 @@ inline constexpr const wchar_t* kOcclusionSoft = L"遮蔽::なだらかさ";
 inline constexpr const wchar_t* kOcclusionStrength = L"遮蔽::弱め方";
 inline constexpr const wchar_t* kOcclusionShrink = L"遮蔽::大きさも変える";
 inline constexpr const wchar_t* kOcclusionDepth = L"遮蔽::手前のものだけに隠れる";
+// 2つめから後の隠すもの。数の一覧は光源の「追加の数」と同じ
+inline constexpr int kOccluderMax = 5;
+inline constexpr const wchar_t* kOccluderCount = L"遮蔽::追加の数";
+struct OccluderNames { const wchar_t *kind, *layer, *threshold, *soft; };
+inline constexpr OccluderNames kOccluder[kOccluderMax] = {
+	{ L"遮蔽::隠し方2", L"遮蔽::レイヤー2", L"遮蔽::しきい値2", L"遮蔽::なだらかさ2" },
+	{ L"遮蔽::隠し方3", L"遮蔽::レイヤー3", L"遮蔽::しきい値3", L"遮蔽::なだらかさ3" },
+	{ L"遮蔽::隠し方4", L"遮蔽::レイヤー4", L"遮蔽::しきい値4", L"遮蔽::なだらかさ4" },
+	{ L"遮蔽::隠し方5", L"遮蔽::レイヤー5", L"遮蔽::しきい値5", L"遮蔽::なだらかさ5" },
+	{ L"遮蔽::隠し方6", L"遮蔽::レイヤー6", L"遮蔽::しきい値6", L"遮蔽::なだらかさ6" },
+};
 inline constexpr const wchar_t* kFlicker = L"ちらつき::種類";
 inline constexpr const wchar_t* kFlickerSpeed = L"ちらつき::速さ";
 inline constexpr const wchar_t* kFlickerAmount = L"ちらつき::量";
@@ -120,6 +131,7 @@ inline FILTER_ITEM_SELECT::ITEM kOutlineByList[] = { { L"不透明度", 0 }, { L
 inline FILTER_ITEM_SELECT::ITEM kOutlineRangeList[] = { { L"いちばん長い輪郭", 0 }, { L"すべての輪郭", 1 }, { nullptr, 0 } };
 // 値は OcclusionKind と同じ
 inline FILTER_ITEM_SELECT::ITEM kOcclusionList[] = { { L"隠さない", 0 }, { L"不透明な所", 1 }, { L"明るい所", 2 }, { L"暗い所", 3 }, { nullptr, 0 } };
+inline FILTER_ITEM_SELECT::ITEM kOccluderList[] = { { L"不透明な所", 1 }, { L"明るい所", 2 }, { L"暗い所", 3 }, { nullptr, 0 } };
 // 値は FlickerKind と同じ
 inline FILTER_ITEM_SELECT::ITEM kFlickerList[] = { { L"なし", 0 }, { L"なめらか", 1 }, { L"ぴくぴく", 2 }, { L"点滅", 3 }, { nullptr, 0 } };
 // 値は RhythmKind・RhythmStep・SoundFrom・SoundBand と同じ
