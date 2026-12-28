@@ -320,6 +320,27 @@ bool read_focus_values(FocusValues* out) {
 		ratio(item::kOcclusionRadius, &q.radius);
 		ratio(item::kOcclusionStrength, &q.strength);
 		ratio(item::kOcclusionShrink, &q.shrink);
+		s.shafts.kind = static_cast<ShaftKind>(select(item::kShafts, item::kShaftsList, 0));
+		s.surface.kind = static_cast<SurfaceKind>(select(item::kSurface, item::kSurfaceList, 0));
+		const auto number = [&](const wchar_t* name, int* to) {
+			double v = 0;
+			track(name, &v);
+			*to = static_cast<int>(v);
+		};
+		number(item::kShaftLayer, &s.shaft_layer);
+		number(item::kSurfaceLayer, &s.surface_layer);
+		ratio(item::kShaftStrength, &s.shafts.strength);
+		ratio(item::kShaftLength, &s.shafts.length);
+		ratio(item::kShaftReach, &s.shafts.reach);
+		ratio(item::kShaftSoft, &s.shafts.soft);
+		ratio(item::kShaftContrast, &s.shafts.contrast);
+		ratio(item::kShaftThreshold, &s.shafts.threshold);
+		ratio(item::kShaftFeather, &s.shafts.feather);
+		ratio(item::kSurfaceStrength, &s.surface.strength);
+		ratio(item::kSurfaceReach, &s.surface.reach);
+		ratio(item::kSurfaceRelief, &s.surface.relief);
+		ratio(item::kSurfaceRim, &s.surface.rim);
+		ratio(item::kSurfaceRimWidth, &s.surface.rim_width);
 		FlickerParams& k = s.flicker;
 		k.kind = static_cast<FlickerKind>(select(item::kFlicker, item::kFlickerList, 0));
 		double speed = k.speed, seed = k.seed;

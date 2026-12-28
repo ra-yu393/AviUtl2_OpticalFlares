@@ -92,6 +92,8 @@ private:
 	void sound_properties();
 	void entrance_properties(bool leaving);
 	void motion_properties();
+	void shaft_properties();
+	void surface_properties();
 	void entrance_curve(const EntranceParams& p, bool leaving);
 	void response_rows(Response* to, const wchar_t* brightness, const wchar_t* scale, const wchar_t* const (&knobs)[4]);
 	void trigger_overlay(const Element& e, ImVec2 a, ImVec2 b, ImVec2 light, ImVec2 center, float unit);

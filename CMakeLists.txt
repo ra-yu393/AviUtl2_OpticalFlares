@@ -25,6 +25,7 @@ add_library(LuminousFlare SHARED
 	src/gpu/gpu_meter.cpp
 	src/gpu/grid_sampler.cpp
 	src/gpu/media.cpp
+	src/gpu/scene_light.cpp
 	src/gpu/state_guard.cpp
 	src/host/capture.cpp
 	src/host/edit.cpp
@@ -87,7 +88,7 @@ if(FLARE_BUILD_TESTS)
 	enable_testing()
 	set(FLARE_CORE src/flare/animate.cpp src/flare/blur.cpp src/flare/camera.cpp src/flare/color.cpp src/flare/entrance.cpp src/flare/json.cpp src/flare/layout.cpp src/flare/lens.cpp src/flare/model.cpp src/flare/presets.cpp src/flare/react.cpp src/flare/sound.cpp src/flare/source.cpp)
 	add_executable(core_tests tests/core_tests.cpp ${FLARE_CORE} src/editor/document.cpp src/editor/library.cpp)
-	add_executable(render_tests tests/render_tests.cpp ${FLARE_CORE} src/core/log.cpp src/gpu/flare_renderer.cpp src/gpu/gpu_meter.cpp src/gpu/grid_sampler.cpp src/gpu/media.cpp src/gpu/state_guard.cpp)
+	add_executable(render_tests tests/render_tests.cpp ${FLARE_CORE} src/core/log.cpp src/gpu/flare_renderer.cpp src/gpu/gpu_meter.cpp src/gpu/grid_sampler.cpp src/gpu/media.cpp src/gpu/scene_light.cpp src/gpu/state_guard.cpp)
 	foreach(t core_tests render_tests)
 		target_compile_features(${t} PRIVATE cxx_std_17)
 		target_include_directories(${t} PRIVATE src tests third_party/aviutl2_sdk/include/aviutl2_sdk)

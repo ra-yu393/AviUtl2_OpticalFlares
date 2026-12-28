@@ -122,6 +122,39 @@ static void test_color() {
 	CHECK_NEAR(s.to_work[2][2], 0.8956, 5e-4);
 }
 
+// 光の筋と照り返しの色: 光源のそばの要素の色。ゴーストの色は入らない
+static void test_light_hue() {
+	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
+	FrameParams f;
+	f.light[0] = 500; f.light[1] = 300; f.center[0] = 960; f.center[1] = 540;
+	FlareDef def;
+	def.elements = { make_element(ElementType::Glow), make_element(ElementType::Iris) };
+	def.elements[0].gradient[0].rgb = { 1, 0, 0 };
+	def.elements[1].gradient[0].rgb = { 0, 0, 1 };
+	def.elements[1].position = 2;
+	def.elements[1].brightness = 50;
+	const Vec3 red = light_hue(def, f, color, 1920, 1080, {});
+	CHECK_NEAR(red[0], 1, 1e-4);
+	CHECK(red[1] < 0.2f && red[2] < 0.2f);
+	// 隠れていても、画面の外でも、明るさが 0 でも同じ色
+	f.light[0] = -5000; f.brightness = 0; f.scale = 3;
+	f.lights = std::vector<LightSource>{};
+	const Vec3 same = light_hue(def, f, color, 1920, 1080, {});
+	for (size_t k = 0; k < 3; k++) CHECK_NEAR(same[k], red[k], 1e-5);
+	// 光源のそばに何も無ければ、全体の色
+	def.elements.erase(def.elements.begin());
+	f.tint = { 0, 1, 0 };
+	const Vec3 green = light_hue(def, f, color, 1920, 1080, {});
+	CHECK_NEAR(green[0], 0, 1e-6);
+	CHECK_NEAR(green[1], 1, 1e-6);
+	CHECK_NEAR(green[2], 0, 1e-6);
+	for (const auto& p : builtin_presets()) {
+		CHECK(load_flare(p.json, &def).ok);
+		const Vec3 hue = light_hue(def, f, color, 1920, 1080, {});
+		CHECK(std::isfinite(hue[0] + hue[1] + hue[2]) && std::max({ hue[0], hue[1], hue[2] }) <= 1.0001f && std::min({ hue[0], hue[1], hue[2] }) >= 0);
+	}
+}
+
 static void test_layout() {
 	const ColorSetup color = make_color_setup(InputSpace::sRGB, WorkSpace::SameAsInput);
 	FrameParams f;
@@ -1582,6 +1615,7 @@ int main() {
 	test_model();
 	test_color();
 	test_layout();
+	test_light_hue();
 	test_round_trip();
 	test_evolution();
 	test_document();
